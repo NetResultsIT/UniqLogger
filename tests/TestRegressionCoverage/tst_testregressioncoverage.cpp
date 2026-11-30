@@ -21,6 +21,12 @@
 #include <WriterConfig.h>
 
 #ifdef ENABLE_UNQL_NETLOG
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+#include <QSslServer>
+#endif
 #include <QSslSocket>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -42,6 +48,120 @@ QByteArray sampleUtf8()
 {
     return QByteArray("\xC3\xA8" " " "\xE2\x82\xAC" " " "\xE6\x97\xA5\xE6\x9C\xAC" " " "\xF0\x9F\x99\x82");
 }
+
+#if defined(ENABLE_UNQL_NETLOG) && QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+// Test-only TLS material: a throwaway RSA key and two self-signed certificates for "localhost" (A also for
+// IP 127.0.0.1, B only for the DNS name). They protect nothing and are trusted only inside this test process.
+// extendedKeyUsage=serverAuth and notBefore 2019-01-01 (valid until 2118-12-31) are needed on macOS: Secure
+// Transport rejects server certificates without serverAuth, and those issued after 2019-07-01 with a validity
+// over 825 days. Regenerate with (LibreSSL/OpenSSL; ca.cnf: a minimal `openssl ca` config whose extension
+// sections set subjectAltName, extendedKeyUsage=serverAuth, basicConstraints=critical,CA:FALSE,
+// keyUsage=critical,digitalSignature,keyEncipherment):
+//   openssl genrsa -out key.pem 2048
+//   openssl req -new -key key.pem -subj "/CN=localhost" -out ss.csr
+//   openssl ca -batch -config ca.cnf -selfsign -keyfile key.pem -in ss.csr \
+//       -startdate 20190101000000Z -enddate 21181231235959Z -extensions <section> -out cert.pem
+const char kTestTlsKeyPem[] = R"(-----BEGIN RSA PRIVATE KEY-----
+MIIEpgIBAAKCAQEA0ouCVHxxU4PZl4oz4ylAQk0WU+o4ohcDWAP3AwHrPiLc1DLc
+Jf3mCt8ifA74zWvFOCTzTGDpgxTK9obsTzuV7582JOMe6FM9fk3PuUJne8Syh60m
+7TpSlLcKJa2DZL4iQjCNdIzjGLLYAB+J3b8ZoDzC+TmkUQLErXj0N+Uo/8txthBC
+/CttnMY2TLQCwSQJlap8sJ/pzeCYAw26Lw7/Yi+TbpWF+e5EyGxnWv8jkueFe6Ui
+hTCvcMgpVP222ZulFdAxpzys7jSgX4JBipeGItUDZ+/R9AIgpqLYriP+uVYcZJ3S
+OkTnBNYHwZsaweNMk73bAS0PyQnPvuk/uc51hwIDAQABAoIBAQDLsHI/IEFXBaj9
+5ZN7Qg5L1l4ygteVYOQ4Q2W2gCXA8GNp22aGTtM+U07+bFGiEpAzV/QVQXDIAta0
+mCWIJeJRd1sfZqchJl7IkajT1v1cjRgXEJonSZRZEZf8iZgjX5qvJF/FkQOngmZc
+ACcV42p8TixmhrCEO0RhezHx3X7Dr6IS0OToMwhJrq/KGd5L0IBxYPzLuV6133e+
+QRCE0hzadCh1vudxEkJnHhKxcJ8/8Z8CI07lnUL1TzG/WKG+YtJtw6IJ90Vy/BP+
+gAKcI4bOXVqB2/KXDMM5mFz8G5DHoGpd+to1uC80mb5wmYn3qWA0o5NgdayiHtbR
+q5znwLEpAoGBAPTX3dvqt984Z1QW6sVxt6HdLqn5JJ6Ioz7S+9AGZZz+wR/x1Xo3
+OggrJHRSir/bV+7EpnHvojJ3eyhGbtwLi1+zIoZmBmIiZefF0DNw20l06pMEF3dj
+QEn+O2i3UwU+Z5TzqqltV70jeevzVJ03Y2Xkef4IptjCdGH9dhqCERpzAoGBANwj
+jEUfhuUIjeRqX77vys4A0yQTqjOsYpTMA264R2AZzfqC3qu9sMMxNgftBYAYcfXm
+Ua4GTsaLu/BPfHVwdtUdqIehzcmleMeNtSrswEqDSRUW6edXuD95YQkKy+ZPAE2K
+HZ9qqxRXGjGPLtLHgeBF05BFbOgP3D/l2gPAiY+dAoGBALoGPOE2z2cA0rj4BH3p
+LY0EoMyxp5nv1KAJ6xqdkZybjh34PqrxxNyp8rOSdyrXu1KFBLUyTXisgN0TzmzP
+NKCMWOHmKFltKyHSkKJUz7da5lK23CFwPks5puejyacFR+vKylKZ6fyhNKQJp7Mf
+fxzOX8WbyzCLZaOB0LbJNbdzAoGBAMfdKmQznHhizNidz3H+KeXgj9IIXJXvo80u
+cMtcWckhhIY1vU61uT9udXy6sCy9hPHZez0BkxHmGeqzb+77/Ze+Bp2lxL2YE1Ey
+ElL3ghnkmjygghq85JYUcIoSGE9wWHkNtZlf8hVUg36NXdiWtA7Xtp4cuiTzCWem
+GssfSoVtAoGBAJLyHvGOH0SkpIX2+eJ8S7PlBTNOfyVSWyFx6syzTR9p0Vu7zhsb
+NwVYhd6JVWYe928xvzD4fdI8wEJCbJY3zLNSnzESL8OzPm/A2gQXOFNEHbUy9biJ
+E71UhCERXcKG2UJwtILG58Z7QSJcOLF9WQS4sX25bH4fphTZfbTM8gqS
+-----END RSA PRIVATE KEY-----
+)";
+
+// Certificate A: SAN DNS:localhost and IP:127.0.0.1.
+const char kTestTlsCertIpAndDnsPem[] = R"(-----BEGIN CERTIFICATE-----
+MIIC9zCCAd+gAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9j
+YWxob3N0MCAXDTE5MDEwMTAwMDAwMFoYDzIxMTgxMjMxMjM1OTU5WjAUMRIwEAYD
+VQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDS
+i4JUfHFTg9mXijPjKUBCTRZT6jiiFwNYA/cDAes+ItzUMtwl/eYK3yJ8DvjNa8U4
+JPNMYOmDFMr2huxPO5XvnzYk4x7oUz1+Tc+5Qmd7xLKHrSbtOlKUtwolrYNkviJC
+MI10jOMYstgAH4ndvxmgPML5OaRRAsStePQ35Sj/y3G2EEL8K22cxjZMtALBJAmV
+qnywn+nN4JgDDbovDv9iL5NulYX57kTIbGda/yOS54V7pSKFMK9wyClU/bbZm6UV
+0DGnPKzuNKBfgkGKl4Yi1QNn79H0AiCmotiuI/65VhxkndI6ROcE1gfBmxrB40yT
+vdsBLQ/JCc++6T+5znWHAgMBAAGjUTBPMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcE
+fwAAATATBgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB
+/wQEAwIFoDANBgkqhkiG9w0BAQsFAAOCAQEAel3H5z4sEYY7cbJAYpGTE2Q0/U5b
+SQ7v0Zv4NngihgSA8Gj1TKlcwlu2xaAF2Pv1rUguC0/fVG30M5Z4SBszYkmdLeUx
+bzp78j8M5wJd7TnUIeKHFlrevpMaq2HE5Y6U217NXKg5mVbB5SRHLBdXNJlhpzjF
+XgScpOVIWXoQqsKWxnulA3t/B2mzBO3cOqRFkrH/LYAW4O2LeN/ceM1Yr296+Xsw
+OpVTRH2betUTk3fWxIhgnw6Y7P9qhbizxxjvtxLzp1vXuuAfluFli0m0VUU4wHP+
+RL6VoYtwO4/kJDUJOs0mlGuEpNf3qtLKulQXE31GDtJdUbvGH0+/UriZHg==
+-----END CERTIFICATE-----
+)";
+
+// Certificate B: SAN DNS:localhost only (for tests of host name verification).
+[[maybe_unused]] const char kTestTlsCertDnsOnlyPem[] = R"(-----BEGIN CERTIFICATE-----
+MIIC8TCCAdmgAwIBAgICEAEwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9j
+YWxob3N0MCAXDTE5MDEwMTAwMDAwMFoYDzIxMTgxMjMxMjM1OTU5WjAUMRIwEAYD
+VQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDS
+i4JUfHFTg9mXijPjKUBCTRZT6jiiFwNYA/cDAes+ItzUMtwl/eYK3yJ8DvjNa8U4
+JPNMYOmDFMr2huxPO5XvnzYk4x7oUz1+Tc+5Qmd7xLKHrSbtOlKUtwolrYNkviJC
+MI10jOMYstgAH4ndvxmgPML5OaRRAsStePQ35Sj/y3G2EEL8K22cxjZMtALBJAmV
+qnywn+nN4JgDDbovDv9iL5NulYX57kTIbGda/yOS54V7pSKFMK9wyClU/bbZm6UV
+0DGnPKzuNKBfgkGKl4Yi1QNn79H0AiCmotiuI/65VhxkndI6ROcE1gfBmxrB40yT
+vdsBLQ/JCc++6T+5znWHAgMBAAGjSzBJMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAT
+BgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIF
+oDANBgkqhkiG9w0BAQsFAAOCAQEAYf0/ele664z5N0jQKaKGxMzIMOWCFq21ucgn
+zoRh1/Dd1H5bY7mXC5Gpw+2sDZaOcPpii2KT3SYSy+LJgqriwCN7bVVuAYyahaTX
+rZSkqPK4aDQXE5EZ1qOPZhbGy/jRQ5Ldjr/JIkPkoO1kl5tXMYYVsDw1r/VLDKhY
+qo1YZBFFWZtMSdqvXuF9mAXc7zSA/9X5qco6g0kfpdNN18EcIpBbmOf1JQrxO3+U
+gWP3ga3XEAW1fo+My4jMAZcRyLN+R8ZIABoABHt/+EwFQiD1z7aFbsj7vSOJzhVV
+WvDojRAvUP4spkaYC02HF+HzAu4+SLc3x2nVBBeWFOfVZeamog==
+-----END CERTIFICATE-----
+)";
+
+// The writer's QSslSocket copies the default configuration when it is created: the default is process-wide,
+// so a test restores it.
+struct DefaultSslConfigGuard
+{
+    QSslConfiguration m_saved;
+    DefaultSslConfigGuard() : m_saved(QSslConfiguration::defaultConfiguration()) {}
+    ~DefaultSslConfigGuard() { QSslConfiguration::setDefaultConfiguration(m_saved); }
+};
+
+void trustCertificate(const QSslCertificate &cert)
+{
+    QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
+    cfg.addCaCertificate(cert);
+    QSslConfiguration::setDefaultConfiguration(cfg);
+}
+
+bool listenWithCertificate(QSslServer &server, const char *certPem)
+{
+    const QList<QSslCertificate> chain = QSslCertificate::fromData(QByteArray(certPem), QSsl::Pem);
+    const QSslKey key(QByteArray(kTestTlsKeyPem), QSsl::Rsa, QSsl::Pem);
+    if (chain.isEmpty() || key.isNull())
+        return false;
+    QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
+    cfg.setLocalCertificate(chain.first());
+    cfg.setPrivateKey(key);
+    cfg.setPeerVerifyMode(QSslSocket::VerifyNone);
+    server.setSslConfiguration(cfg);
+    return server.listen(QHostAddress::Any, 0);
+}
+#endif
 
 QByteArray readRaw(const QString &path)
 {
@@ -95,6 +215,9 @@ private slots:
     void test_rsyslogWriterDormantLifecycleAndPurge();
     void test_rsyslogWriterTransmitsUtf8OverUdp();
     void test_networkWriterTransmitsUtf8OverTcp();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+    void test_networkWriterTransmitsUtf8OverTls();
+#endif
 #endif
 #ifdef ENABLE_UNQL_DBLOG
     void test_dbWriterCreatesTableAndLogsEvents();
@@ -922,6 +1045,60 @@ void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTcp()
     sock->close();
     server.close();
 }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTls()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("No TLS backend available");
+
+    // Declared first: it must outlive the logger, whose socket copies the default configuration.
+    DefaultSslConfigGuard guard;
+    const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertIpAndDnsPem), QSsl::Pem);
+    QVERIFY(!certs.isEmpty());
+    trustCertificate(certs.first());
+
+    QSslServer server;
+    // The first server side handshake of a process can take several seconds on macOS (Secure Transport sets up
+    // the server identity): give the server time, and let the writer retry quickly if its own wait expires.
+    server.setHandshakeTimeout(30000);
+    QVERIFY(listenWithCertificate(server, kTestTlsCertIpAndDnsPem));
+
+    // The writer flushes on its own timer. The test must not call flush() while the writer connects: flush()
+    // waits for the writer's thread, which is blocked in waitForEncrypted() until this thread lets the server
+    // finish the handshake, so both would wait for the writer's 10 s timeout.
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 2;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tls_utf8"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TlsUtf8Logger"), "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+
+    // Keep this thread processing events: the server's handshake runs here.
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections(); }, 30000));
+    QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+    QVERIFY(sock != nullptr);
+
+    QByteArray received;
+    const bool got = QTest::qWaitFor([&] {
+        received += sock->readAll();
+        return received.contains(sample);
+    }, 10000);
+    QVERIFY2(got, received.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    sock->close();
+    server.close();
+}
+#endif
 #endif
 
 #ifdef ENABLE_UNQL_DBLOG
