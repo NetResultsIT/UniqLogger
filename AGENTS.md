@@ -45,6 +45,9 @@ The core rules below refer to these facts.
 
 ## Conventions
 - This repository is public: no internal host names, URLs, credential paths or personal paths in any file.
+- Output encoding: files, network and syslog are written as UTF-8 (`toUtf8()`), the console in the local 8-bit
+  encoding (`toLocal8Bit()`); message text is never converted with `toLatin1()` or `qPrintable()`. Input `const char*`
+  is read as UTF-8.
 - The library does not print by itself: internal debug output uses `ULDBG` (compiled out unless
   `ENABLE_UNQL_DBG`), never a bare `qDebug()`. Failures of `create*Logger` and `get*Writer` are reported through the
   `int &ok` argument with a `UNQL::ErrorType` value.

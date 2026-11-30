@@ -36,7 +36,16 @@ Run each program from its own folder in the build tree (the tests write their fi
 - `TestRegressionCoverage` includes `lib/config.pri`: its network and database cases exist only when the same
   switches (`ENABLE_UNQL_NETLOG`, `ENABLE_UNQL_DBLOG`) were used for the library. A mismatch fails at link time or
   silently drops the cases: compare the number of test functions run with the expected one.
-- `lib/ut` is built the same way from `lib/ut/unql-ut.pro`. It links `-lUniqLogger` with the platform suffix.
+- `lib/ut` is built the same way from `lib/ut/unql-ut.pro`. It links `-lUniqLogger` with the platform suffix. On
+  macOS its programs have no rpath to the library: run them with `DYLD_LIBRARY_PATH=$UNQL_SRC/lib/last_build`.
+  `lib/ut/build` is not git-ignored (`*/build/*` matches one level only): build elsewhere or delete it afterwards.
+- Qt 6.8 on Apple Silicon: the test projects do not include `lib/qt_yield_workaround.pri`, so `TestTimeUtilsTicking`
+  and the `lib/ut` programs stop with `implicitly declaring library function '__yield'`. Run qmake in the program's
+  own build folder with `"QMAKE_CXXFLAGS+=-include $UNQL_SRC/lib/src/qt_arm_acle_workaround.h"` (variables given
+  on the qmake command line of a `subdirs` project do not reach the subprojects). Seen 2026-12-01 with Qt 6.8.6.
+- `TestFileWriterRotationScenarios` includes `ext/filecompressor/src/NrFileCompressor.h` relative to `lib/src`: in a
+  worktree that uses `depspath.pri` instead of `lib/src/ext`, add `"INCLUDEPATH+=<folder that holds ext>"` to its
+  qmake call.
 
 ## 3. Reading results
 - Every program ends with `Totals: N passed, M failed, K skipped`. Report these lines, not "it passed".
