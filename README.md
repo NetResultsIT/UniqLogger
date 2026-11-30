@@ -37,6 +37,16 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
 - **Resource Reclamation (`purgeUnusedWriters`)**: If an application creates loggers with dynamic, non-reusable file paths and wants to reclaim memory from dormant writers, it can call `UniqLogger::purgeUnusedWriters()`. Active writers with attached loggers are untouched.
 - **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages.
 
+### Text encoding
+
+Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QString` arguments use `qUtf8Printable()`, not `qPrintable()` or `toLatin1()`.
+
+- File, network and syslog output is UTF-8 since 1.4.0. Before, it was Latin-1, and characters outside Latin-1 were written as `?`.
+- ASCII output is unchanged. No BOM is written.
+- A log file written by an older version and appended to by 1.4.0 contains both encodings.
+- The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows.
+- The database writer stores text as before.
+
 Refer to lib/00-Compile file for compilation instructions
 
 In the example folder there is a sample app project that can be compiled to show the library features

@@ -22,6 +22,8 @@
 
 #ifdef ENABLE_UNQL_NETLOG
 #include <QSslSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QUdpSocket>
 #include <RSyslogWriter.h>
 #include <SysLogMessageFactory.h>
@@ -32,6 +34,32 @@
 #include <QSqlQuery>
 #include <DbWriter.h>
 #endif
+
+namespace {
+// "e-grave euro sign, two CJK characters, smiling face emoji" as UTF-8 bytes.
+// Literals are split after each escape run: C++ hex escapes are greedy.
+QByteArray sampleUtf8()
+{
+    return QByteArray("\xC3\xA8" " " "\xE2\x82\xAC" " " "\xE6\x97\xA5\xE6\x9C\xAC" " " "\xF0\x9F\x99\x82");
+}
+
+QByteArray readRaw(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        qWarning() << "Failed opening" << path << ":" << f.errorString();
+        return QByteArray();
+    }
+    return f.readAll();
+}
+
+struct CerrRedirect
+{
+    std::streambuf *m_old;
+    explicit CerrRedirect(std::streambuf *b) : m_old(std::cerr.rdbuf(b)) {}
+    ~CerrRedirect() { std::cerr.rdbuf(m_old); }
+};
+}
 
 class TestRegressionCoverage : public QObject
 {
@@ -56,12 +84,17 @@ private slots:
     void test_removeUnattachedWriterDoesNotDestroyActiveWriter();
     void test_recreateFileLoggerBeforeDeleteLaterCompletes();
     void test_fileRotationStatePreservedAcrossTemporaryLoggers();
+    void test_fileWriterWritesUtf8();
+    void test_setModuleNameKeepsNonAsciiName();
+    void test_consoleWriterWritesLocal8Bit();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
     void test_rsyslogSeverityMapping();
     void test_rsyslogWriterTransmitsOverUdp();
     void test_rsyslogWriterDormantLifecycleAndPurge();
+    void test_rsyslogWriterTransmitsUtf8OverUdp();
+    void test_networkWriterTransmitsUtf8OverTcp();
 #endif
 #ifdef ENABLE_UNQL_DBLOG
     void test_dbWriterCreatesTableAndLogsEvents();
@@ -588,6 +621,99 @@ void TestRegressionCoverage::test_fileRotationStatePreservedAcrossTemporaryLogge
              "Temporary logger recreation lost m_lastUsedFilenames and failed to remove oldest rotated file0");
 }
 
+void TestRegressionCoverage::test_fileWriterWritesUtf8()
+{
+    const QString fileName = uniqueName("regression_utf8_file") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_file"), 1);
+    Logger *logger = ul->createFileLogger("Utf8Logger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+    *logger << UNQL::LOG_INFO << "stream: " << QString::fromUtf8(sample) << UNQL::EOM;
+    logger->log(UNQL::LOG_INFO, "ascii only line 123");
+    ul->flushAllWriters();
+
+    const QByteArray raw = readRaw(fileName);
+    QVERIFY2(raw.contains(sample), raw.toHex(' ').constData());
+    QVERIFY2(raw.contains(QByteArray("stream: ")), raw.toHex(' ').constData());
+    QVERIFY2(raw.count(sample) >= 2, raw.toHex(' ').constData());
+    QVERIFY2(!raw.startsWith("\xEF\xBB\xBF"), "unexpected BOM");
+    QVERIFY(raw.contains(QByteArray("ascii only line 123")));
+    QVERIFY2(!raw.contains(QByteArray("\xE8" " ")), "Latin-1 encoded e-grave found");
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_setModuleNameKeepsNonAsciiName()
+{
+    const QString fileName = uniqueName("regression_utf8_rename") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_rename"), 1);
+    Logger *logger = ul->createFileLogger("OldName", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray newName("Caff" "\xC3\xA8");
+    logger->setModuleName(QString::fromUtf8(newName));
+    logger->log(UNQL::LOG_INFO, "after rename");
+    ul->flushAllWriters();
+
+    const QByteArray raw = readRaw(fileName);
+    QVERIFY2(raw.contains("Changing logger name from OldName to " + newName), raw.toHex(' ').constData());
+    QVERIFY2(!raw.contains(QByteArray("\xEF\xBF\xBD")), "U+FFFD found");
+
+    bool lineHasNewName = false;
+    const QList<QByteArray> lines = raw.split('\n');
+    for (const QByteArray &line : lines) {
+        if (line.contains("after rename") && line.contains(newName)) lineHasNewName = true;
+    }
+    QVERIFY2(lineHasNewName, raw.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_consoleWriterWritesLocal8Bit()
+{
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_console"), 1);
+    Logger *logger = ul->createConsoleLogger(uniqueName("Utf8Console"), UNQL::ConsoleColorScheme(), wc);
+    QVERIFY(logger != nullptr);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+
+    std::ostringstream captured;
+    {
+        CerrRedirect guard(captured.rdbuf());
+        ul->flushAllWriters();
+    }
+
+    const QByteArray out = QByteArray::fromStdString(captured.str());
+    const QByteArray expected = QString::fromUtf8(sample).toLocal8Bit();
+    QVERIFY2(out.contains(expected), out.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
 #ifdef ENABLE_UNQL_NETLOG
 void TestRegressionCoverage::test_tlsWritersUseSslSockets()
 {
@@ -714,6 +840,87 @@ void TestRegressionCoverage::test_rsyslogWriterDormantLifecycleAndPurge()
     ul->purgeUnusedWriters();
     QTest::qWait(100);
     QVERIFY2(rwGuard.isNull(), "Dormant RSyslogWriter was not purged by purgeUnusedWriters()");
+}
+
+void TestRegressionCoverage::test_rsyslogWriterTransmitsUtf8OverUdp()
+{
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+    const quint16 port = receiver.localPort();
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 1;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_utf8"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogUtf8Logger", "TEST_UTF8_ID", 16, "127.0.0.1", port, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+    logger->flush();
+
+    bool found = false;
+    QByteArray lastDatagram;
+    for (int attempts = 0; attempts < 10 && !found; ++attempts) {
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(receiver.pendingDatagramSize());
+            receiver.readDatagram(datagram.data(), datagram.size());
+            lastDatagram = datagram;
+            if (datagram.contains(sample)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) receiver.waitForReadyRead(300);
+    }
+    QVERIFY2(found, lastDatagram.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTcp()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 60;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tcp_utf8"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TcpUtf8Logger"), "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections() || server.waitForNewConnection(50); }, 5000));
+    QTcpSocket *sock = server.nextPendingConnection();
+    QVERIFY(sock != nullptr);
+
+    const QByteArray sample = sampleUtf8();
+    QByteArray received;
+    int attempt = 0;
+    const bool got = QTest::qWaitFor([&] {
+        // Log again now and then, in case the writer was not connected yet.
+        if (attempt++ % 20 == 0) {
+            logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+            logger->flush();
+        }
+        sock->waitForReadyRead(10);
+        received += sock->readAll();
+        return received.contains(sample);
+    }, 5000);
+    QVERIFY2(got, received.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    sock->close();
+    server.close();
 }
 #endif
 

@@ -409,7 +409,7 @@ FileWriter::writeToDevice()
                 QString m = lm.message();
                 QString s = m + terminator;
 
-                writtenbytes += m_LogFile.write(s.toLatin1());
+                writtenbytes += m_LogFile.write(s.toUtf8());
             }
         m_LogFile.flush();
     mutex.unlock();

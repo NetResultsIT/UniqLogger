@@ -88,7 +88,7 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            int wb = m_pUdpSocket->writeDatagram(s.toLatin1()  +"\r\n", QHostAddress(m_serverAddress), m_serverPort);
+            int wb = m_pUdpSocket->writeDatagram(s.toUtf8()  +"\r\n", QHostAddress(m_serverAddress), m_serverPort);
         }
     } else if (m_Config.netProtocol == UNQL::TLS &&
                m_pSslSocket->state() == QAbstractSocket::ConnectedState &&
@@ -96,13 +96,13 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pSslSocket->write(s.toLatin1() + "\r\n");
+            m_pSslSocket->write(s.toUtf8() + "\r\n");
         }
     } else if (m_pTcpSocket->state() == QAbstractSocket::ConnectedState) {
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pTcpSocket->write(s.toLatin1() + "\r\n");
+            m_pTcpSocket->write(s.toUtf8() + "\r\n");
         }
     }
 

@@ -350,6 +350,7 @@ Logger *UniqLogger::createAndroidLogger(const QString& logname, const WriterConf
   \param i_filename the filename where this logger will write messages by default
   \param i_wconf the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
+  \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
   \return the pointer to the logger class created or a null pointer if something went wrong
   */
 Logger*
@@ -383,6 +384,7 @@ UniqLogger::createFileLogger(const QString & i_logname, const QString &i_filenam
   \param i_port the server port where this logger will try to connect to write messages
   \param i_wconf the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
+  \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
   \return a pointer to the logger class created
   */
 Logger*
@@ -412,6 +414,7 @@ UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, 
   \param i_port the server port where this logger will try to connect to write messages
   \param i_wconf the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
+  \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
   \return a pointer to the logger class created
   */
 Logger*
@@ -458,6 +461,7 @@ UniqLogger::createDbLogger(const QString & i_logname, const QString &aDbFileName
   \param logName the module name for this logger
   \param scheme the color scheme in which this logger will going to write messages with
   \param wc the writerConfig class containing confguration options for this writer
+  \note Messages are written in the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows (since 1.4.0; Latin-1 before).
   \return the pointer to the logger class created or a null pointer if something went wrong
   */
 Logger*
