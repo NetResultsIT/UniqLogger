@@ -1,6 +1,7 @@
 #include "SysLogMessageFactory.h"
 
 #include <QTimeZone>
+#include <QVector> // QString::toUcs4() returns a QVector in Qt 5
 
 SysLogMessageFactory::SysLogMessageFactory(QObject *parent)
     : QObject(parent)
@@ -83,7 +84,8 @@ SysLogMessageFactory::generateMessage()
     // RFC 5424 6.4: a MSG encoded in UTF-8 must start with the BOM. The writer encodes the message as UTF-8, so
     // a body with non-ASCII characters gets U+FEFF (EF BB BF); an ASCII body is sent as before, without it.
     QString body = m_msgBody;
-    for (const QChar c : std::as_const(m_msgBody)) {
+    const QString &msgBody = m_msgBody; // const: no detach (std::as_const needs C++17, not set for Qt 5)
+    for (const QChar c : msgBody) {
         if (c.unicode() > 0x7F) {
             body.prepend(QChar(0xFEFF));
             break;
