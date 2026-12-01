@@ -49,7 +49,16 @@ SysLogMessageFactory::generateMessage()
     QString s;
     QString structured_data = "-";
     //s = "<165>1 2003-08-24T05:14:15.000003-07:00 192.0.2.1 myproc 8710 - - %% It's time to make the do-nuts.";
-    s = generateHeader() + " " + structured_data + " " + m_msgBody;
+    // RFC 5424 6.4: a MSG encoded in UTF-8 must start with the BOM. The writer encodes the message as UTF-8, so
+    // a body with non-ASCII characters gets U+FEFF (EF BB BF); an ASCII body is sent as before, without it.
+    QString body = m_msgBody;
+    for (const QChar c : std::as_const(m_msgBody)) {
+        if (c.unicode() > 0x7F) {
+            body.prepend(QChar(0xFEFF));
+            break;
+        }
+    }
+    s = generateHeader() + " " + structured_data + " " + body;
 
     return s;
 }

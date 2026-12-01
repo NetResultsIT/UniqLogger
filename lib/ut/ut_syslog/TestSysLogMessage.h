@@ -11,6 +11,8 @@ public:
 private slots:
     void test_case1();
     void test_case2();
+    void test_utf8BodyStartsWithBom();
+    void test_asciiBodyHasNoBom();
 };
 
 #endif // TESTSYSLOGMESSAGE_H

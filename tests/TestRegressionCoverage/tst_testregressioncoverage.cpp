@@ -1000,6 +1000,8 @@ void TestRegressionCoverage::test_rsyslogWriterTransmitsUtf8OverUdp()
         if (!found) receiver.waitForReadyRead(300);
     }
     QVERIFY2(found, lastDatagram.toHex(' ').constData());
+    // RFC 5424 6.4: the UTF-8 MSG starts with the BOM, right after the structured data ("-").
+    QVERIFY2(lastDatagram.contains(QByteArray(" - " "\xEF\xBB\xBF" "[")), lastDatagram.toHex(' ').constData());
 
     delete logger;
     ul->purgeUnusedWriters();

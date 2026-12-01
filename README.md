@@ -42,7 +42,8 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
 Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QString` arguments use `qUtf8Printable()`, not `qPrintable()` or `toLatin1()`.
 
 - File, network and syslog output is UTF-8 since 1.4.0. Before, it was Latin-1, and characters outside Latin-1 were written as `?`.
-- ASCII output is unchanged. No BOM is written.
+- ASCII output is unchanged. No BOM is written, except at the start of a syslog message body that contains
+  non-ASCII characters, as RFC 5424 requires.
 - A log file written by an older version and appended to by 1.4.0 contains both encodings.
 - The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows.
 - The database writer stores text as before.

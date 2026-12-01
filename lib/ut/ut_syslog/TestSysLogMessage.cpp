@@ -53,5 +53,36 @@ void TestSysLogMessage::test_case2()
 #endif
 }
 
+void TestSysLogMessage::test_utf8BodyStartsWithBom()
+{
+#ifndef Q_OS_WINDOWS
+    // RFC 5424 6.4: a MSG encoded in UTF-8 MUST start with the BOM.
+    SysLogMessageFactory slmf;
+    slmf.m_facility = 16;
+    slmf.m_severity = 6;
+    slmf.m_timestamp = QDateTime::fromString("2003-10-11T22:14:15.003Z", Qt::ISODateWithMs);
+    slmf.m_msgBody = QString::fromUtf8("caff" "\xC3\xA8");
+
+    const QByteArray sysm = slmf.generateMessage().toUtf8();
+    QVERIFY2(sysm.endsWith(QByteArray(" - " "\xEF\xBB\xBF" "caff" "\xC3\xA8")), sysm.toHex(' ').constData());
+#endif
+}
+
+void TestSysLogMessage::test_asciiBodyHasNoBom()
+{
+#ifndef Q_OS_WINDOWS
+    // An ASCII MSG is sent as before (MSG-ANY), without the BOM.
+    SysLogMessageFactory slmf;
+    slmf.m_facility = 16;
+    slmf.m_severity = 6;
+    slmf.m_timestamp = QDateTime::fromString("2003-10-11T22:14:15.003Z", Qt::ISODateWithMs);
+    slmf.m_msgBody = "plain ascii";
+
+    const QByteArray sysm = slmf.generateMessage().toUtf8();
+    QVERIFY2(sysm.endsWith(" - plain ascii"), sysm.constData());
+    QVERIFY(!sysm.contains("\xEF\xBB\xBF"));
+#endif
+}
+
 
 QTEST_MAIN(TestSysLogMessage)
