@@ -9,6 +9,7 @@
 
 #include "LogWriter.h"
 #include <QFile>
+#include <QMutex>
 #include <QDateTime>
 #include <QQueue>
 
@@ -34,6 +35,10 @@ private:
 
     QDateTime m_lastWrittenDateTime;
     QDateTime m_currentDateTimeUsedForTest;
+
+    /*! Serializes writeToDevice() (writing and rotating): it runs on the writer thread and on every thread that calls
+        flush(). Lock order: this one first, then the writer's mutex (never taken while holding the writer's mutex). */
+    QMutex m_writeMutex;
 
 protected:
     //Testing functions

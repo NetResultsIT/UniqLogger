@@ -370,11 +370,14 @@ FileWriter::setOutputFile(const QString& i_Filename)
  
 
 /*!
-  \brief writes the messages in the queue on the current log file
+  \brief writes the messages in the queue on the current log file, then rotates the files if needed
+  \note it runs on the writer thread (timer) and on every thread that calls flush(): one call at a time, so that a rotation
+  is done once and no thread writes while another renames or compresses the files
   */
 void
 FileWriter::writeToDevice()
 {
+    QMutexLocker writeLock(&m_writeMutex);
     ULDBG << "Writing to file " << m_LogFile.fileName();
 
     mutex.lock();
@@ -457,6 +460,9 @@ int FileWriter::rotationSecondsForTimePolicy(UNQL::FileRotationTimePolicyType ti
  * be leftover logfiles from previous runs if we're using time-based rotation i.e. log-SOMEDAY_IN_THE_PAST.txt
  * So we look for those files (comparing against current configuration) and see if enough time has passed to remove
  * them
+ * Leftovers compressed by a previous run are found as well (gzip keeps the name, zip replaces the ':' of the time with '_'
+ * on Linux and macOS). The whole file name must match: the base name and the extension of the logfile literally, then
+ * nothing but the extension of a compressed file.
  * \todo this removes just old files, we do not take into account the possible numbering index i.e. log-DATE-N.txt
  */
 void FileWriter::removeLeftoversFromPreviousRun()
@@ -478,11 +484,15 @@ void FileWriter::removeLeftoversFromPreviousRun()
     //we try to match the default pattern for the logfiles that is different on windows and linux since we cannot use ":" on windows
     //Note: if the user has changed the default pattern this will not work (see
 #ifdef WIN32
-    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}_\\d{2}_\\d{2})(-\\d+){0,1}\\.";
+    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}_\\d{2}_\\d{2})(-\\d+){0,1}";
 #else
-    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2})(-\\d+){0,1}\\.";
+    //zip archives have the ':' of the time replaced by '_' in their names (see NrFileCompressor::getCompressedFilename)
+    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}[:_]\\d{2}[:_]\\d{2})(-\\d+){0,1}";
 #endif
-    QRegularExpression re(m_LogfileInfo.basename + re_string + m_LogfileInfo.extension);
+    //the whole name must match (another base name that ends with ours is not a leftover of this writer); the base name
+    //and the extension are literal text, not part of the expression; a log file without extension has none
+    QString ext_string = m_LogfileInfo.extension.isEmpty() ? QString() : "\\." + QRegularExpression::escape(m_LogfileInfo.extension);
+    QRegularExpression re("^" + QRegularExpression::escape(m_LogfileInfo.basename) + re_string + ext_string + "(\\.gz|\\.zip)?$");
     //qDebug() << "RE string: " << re_string << re.pattern();
     //qDebug() << "RE isvalid: " << re.isValid();
     QString remove_msg = "Removing leftover logfile %1 since %2 secs passed and timerotation policy is %3 meaning we should rotate every %4 seconds.";
@@ -493,7 +503,11 @@ void FileWriter::removeLeftoversFromPreviousRun()
         if (match.hasMatch()) {
             //qDebug() << f << " matched our RE";
             //qDebug() << match.captured(1);
-            QDateTime dt = QDateTime::fromString(match.captured(1), DEF_UNQL_TIME_ROTATION_FMT);
+            QString datestring = match.captured(1);
+#ifndef WIN32
+            datestring.replace('_', ':'); //the name of a zip archive
+#endif
+            QDateTime dt = QDateTime::fromString(datestring, DEF_UNQL_TIME_ROTATION_FMT);
             int seconds_between_dtimes = qAbs(dt.secsTo(getCurrentDateTime()));
             int should_rotate_every_n_secs = rotationSecondsForTimePolicy(m_Config.timeRotationPolicy);
             if (seconds_between_dtimes > should_rotate_every_n_secs) {
@@ -521,6 +535,8 @@ void FileWriter::removeLeftoversFromPreviousRun()
 /*!
  * \brief FileWriter::removeOldestFile removes the files that should no longer be used for logging
  * This will scan the last used files queue and remove oldest files that exceed the maximum defined queue length
+ * \note when compression is active the compressed file is removed; a file whose compression failed is still there
+ * uncompressed and is removed as well
  */
 void FileWriter::removeOldestFiles()
 {
@@ -535,7 +551,17 @@ void FileWriter::removeOldestFiles()
         QString lastfile = m_lastUsedFilenames.dequeue();
         if (isCompressionActive()) {
             ULDBG << "Compression is active, adding compressed extension to " << lastfile;
-            lastfile = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(lastfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            QString compressedfile = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(lastfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            //if the compression of this file failed it is still there uncompressed and it must be removed as well
+            if (compressedfile != lastfile && QFileInfo(lastfile).isFile() && QFileInfo(compressedfile).isFile()) {
+                ULDBG << "both the compressed and the uncompressed file exist, removing the uncompressed one: " << lastfile;
+                if (!QFile::remove(lastfile)) {
+                    LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Could not remove old logfile " + lastfile, LogMessage::getCurrentTstampString());
+                    appendMessage(lm); // rotation runs without the writer mutex
+                }
+            }
+            if (QFileInfo(compressedfile).isFile() || !QFileInfo(lastfile).isFile())
+                lastfile = compressedfile;
         }
         if (QFile::exists(lastfile)) {
             ULDBG << "about to remove old logfile: " << lastfile;
@@ -544,7 +570,7 @@ void FileWriter::removeOldestFiles()
             if (!b) {
                 ULDBG << "ERROR ERROR - Could not delete file " << lastfile << f.errorString();
                 LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Could not remove old logfile " + lastfile, LogMessage::getCurrentTstampString());
-                m_logMessageList.append(lm);
+                appendMessage(lm); // rotation runs without the writer mutex
             }
         } else {
             ULDBG << lastfile << " does not seem to exist, cannot delete it ";
@@ -615,6 +641,8 @@ QString FileWriter::removeLogPath(const QString &filefullpath)
  * (i.e. log-2 -> log-3, log-1 -> log-2 and log -> log-1)
  * \note this will rename only files that have the same basename, so if we changed basename (i.e. we manualy changed the
  * logfile basename OR time rotation is involved) the previous file will not be renamed (as they should have their correct naming)
+ * \note when compression is active a file is renamed with its compressed name if that file exists, else with its
+ * uncompressed one (its compression failed). A file that is missing is reported in the writer messages and skipped.
  */
 void FileWriter::renameOldLogFilesForStrictRotation()
 {
@@ -630,13 +658,40 @@ void FileWriter::renameOldLogFilesForStrictRotation()
         // We do not calculate the compressed filenames when i==1 because i=0 is the base logfilename and we already compressed
         // from (i.e.) log.txt to log-1.txt.gz in rotateFileForStrictRotation()
         if ( isCompressionActive() && i != 1) {
-            olderfile = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(olderfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
-            newerfile = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(newerfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            QString olderCompressed = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(olderfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            QString newerCompressed = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(newerfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            //a file whose compression failed is still there uncompressed: it keeps its name and takes its place in the rotation
+            if (QFileInfo(newerCompressed).isFile()) {
+                //the uncompressed older file, if any, is replaced as well
+                if (QFileInfo(olderfile).isFile() && !QFile::remove(olderfile)) {
+                    ULDBG << "error removing file: " << olderfile;
+                }
+                olderfile = olderCompressed;
+                newerfile = newerCompressed;
+            } else {
+                //the compressed older file, if any, is replaced as well
+                if (QFileInfo(olderCompressed).isFile() && !QFile::remove(olderCompressed)) {
+                    ULDBG << "error removing file: " << olderCompressed;
+                }
+            }
+        }
+        else if ( isCompressionActive() ) {
+            //i==1: log.txt becomes log-1.txt and is compressed afterwards, an old archive of that name must not outlive it
+            QString olderCompressed = m_LogfileInfo.path + NrFileCompressor::getCompressedFilename(removeLogPath(olderfile), static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo));
+            if (QFileInfo(olderCompressed).isFile() && !QFile::remove(olderCompressed)) {
+                ULDBG << "error removing file: " << olderCompressed;
+            }
         }
 
         ULDBG << "renaming " << newerfile << " into " << olderfile;
         QFile newer(newerfile);
         QFile older(olderfile);
+        if (!QFileInfo(newerfile).isFile()) {
+            ULDBG << "file " << newerfile << " does not exist, cannot rename it";
+            LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Cannot rotate logfile " + newerfile + ": it does not exist", LogMessage::getCurrentTstampString());
+            appendMessage(lm); // rotation runs without the writer mutex
+            continue;
+        }
         if (older.exists()) {
             ULDBG << "target file " << olderfile << " exists, removing it before renaming";
             if (!older.remove()) {
@@ -647,8 +702,9 @@ void FileWriter::renameOldLogFilesForStrictRotation()
         bool b = newer.rename(olderfile);
         if (!b) {
             ULDBG << "error renaming file: " << newer.errorString();
+            LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Could not rotate logfile " + newerfile + " into " + olderfile + ": " + newer.errorString(), LogMessage::getCurrentTstampString());
+            appendMessage(lm); // rotation runs without the writer mutex
         }
-        Q_ASSERT(b);
     }
     ULDBG << "finished renaming files";
     ULDBG << "last used files Q has AFTER renaming" << m_lastUsedFilenames.size() << " elements to rename:" << m_lastUsedFilenames;
@@ -808,7 +864,8 @@ FileWriter::rotateFilesIfNeeded()
 /*!
  * \brief FileWriter::compressIfNeeded if the passed file is not already compressed (checks the filename extension) and compression algorithm is set then compresses the file
  * \param i_fileToBeCompressed the filename with full path that possibly will be compressed
- * \return name of compressed file with fullpath
+ * \return name of compressed file with fullpath (the file does not exist if the compression failed: the original file is
+ * then kept uncompressed and the failure is reported in the writer messages)
  */
 QString
 FileWriter::compressIfNeeded( const QString& i_fileToBeCompressed )
@@ -823,29 +880,37 @@ FileWriter::compressIfNeeded( const QString& i_fileToBeCompressed )
         ULDBG << "uncompressed filename: " << i_fileToBeCompressed;
         ULDBG << "compressed   filename: " << compressedfileName;
         ULDBG << "working dir: " << m_LogfileInfo.path << " file: " << file2compress;
-        mutex.lock();
-        int ret = NrFileCompressor::fileCompress(file2compress,
-                                                 m_LogfileInfo.path,
-                                                 m_LogfileInfo.path,
-                                     static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo),
-                                     m_Config.compressionLevel);
-        if (ret != 0) {
-            qCritical() << Q_FUNC_INFO << "Error compressing file: " << i_fileToBeCompressed;
-            //TODO - here we should log to file as well the error
-        }
-        else {
-            /* remove original (uncompressed) file */
-            QFile toRemove(i_fileToBeCompressed);
-            bool b = toRemove.remove();
-            if (!b) {
-                qCritical() << Q_FUNC_INFO << "Error removing file to compress: " << i_fileToBeCompressed;
-                //TODO - here we should log to file as well the error
+        QList<LogMessage> failures; //appended after the lock is released (appendMessage takes it)
+        {
+            QMutexLocker ml(&mutex);
+            int ret = NrFileCompressor::fileCompress(file2compress,
+                                                     m_LogfileInfo.path,
+                                                     m_LogfileInfo.path,
+                                         static_cast<NrFileCompressor::compressedFileFormatEnum>(m_Config.compressionAlgo),
+                                         m_Config.compressionLevel);
+            if (ret != 0) {
+                //the uncompressed file stays where it is and takes part in the rotation as such
+                ULDBG << "Error compressing file: " << i_fileToBeCompressed << " (error code " << ret << ")";
+                LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_ERROR, "Error compressing file " + i_fileToBeCompressed + " (error code " + QString::number(ret) + "), it is kept uncompressed", LogMessage::getCurrentTstampString());
+                failures.append(lm);
             }
             else {
-                ULDBG << "Removing file to compress (already compressed): " << i_fileToBeCompressed;
+                /* remove original (uncompressed) file */
+                QFile toRemove(i_fileToBeCompressed);
+                bool removed = toRemove.remove();
+                if (!removed) {
+                    ULDBG << "Error removing file to compress: " << i_fileToBeCompressed;
+                    LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_ERROR, "Error removing file to compress " + i_fileToBeCompressed + ": " + toRemove.errorString(), LogMessage::getCurrentTstampString());
+                    failures.append(lm);
+                }
+                else {
+                    ULDBG << "Removing file to compress (already compressed): " << i_fileToBeCompressed;
+                }
             }
         }
-        mutex.unlock();
+        const QList<LogMessage> &constFailures = failures; // const: no detach (std::as_const needs C++17, not set for Qt 5)
+        for (const LogMessage &lm : constFailures)
+            appendMessage(lm);
         return compressedfileName;
     }
 

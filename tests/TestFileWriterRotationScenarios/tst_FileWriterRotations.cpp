@@ -1,5 +1,9 @@
 #include "tst_FileWriterRotations.h"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include <FileWriter.h>
 
 //needed for compression name function
@@ -89,9 +93,11 @@ void FileWriterRotations::init()
     m_currentSubFolder = testName;
     m_filenames.clear();
 
-    if (!QDir(m_currentSubFolder).exists()) {
-        QDir::current().mkdir(m_currentSubFolder);
+    //start from an empty folder: a previous failed or aborted run can have left files in it
+    if (QDir(m_currentSubFolder).exists()) {
+        QVERIFY(QDir(m_currentSubFolder).removeRecursively());
     }
+    QVERIFY(QDir::current().mkdir(m_currentSubFolder));
 
     resetLastUsedFilenames();
     setTestingCurrentDateTime(QDateTime());
@@ -101,7 +107,8 @@ void FileWriterRotations::init()
 void FileWriterRotations::cleanup()
 {
     cleanupFiles(m_filenames);
-    bool b = QDir::current().rmdir(m_currentSubFolder);
+    //remove what is left as well (compressed files, files of a failed test): a later run must start from scratch
+    bool b = QDir(m_currentSubFolder).removeRecursively();
     QVERIFY(b);
 }
 
@@ -257,6 +264,335 @@ FileWriterRotations::testRemoveLeftovers()
 }
 
 
+void
+FileWriterRotations::testRemoveLeftoversCompressedZipAndGzip()
+{
+    //leftovers that were compressed by a previous run: gzip keeps the name (log-DATE.txt.gz) while zip replaces
+    //the ':' of the date with '_' on Linux and macOS (log-DATE.txt.zip with a different date format)
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+    m_Config.compressionAlgo = 2;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldZip = getCompressedFilename("log" + dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt", 2);
+    QString oldGzip = getCompressedFilename("log" + dt.addSecs(3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt", 1);
+    QString oldPlain = "log" + dt.addSecs(-3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    QString recentZip = getCompressedFilename("log" + dt.addSecs(3 * 3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt", 2);
+    createFile(path + oldZip);
+    createFile(path + oldGzip);
+    createFile(path + oldPlain);
+    createFile(path + recentZip);
+    m_filenames << recentZip;
+
+    //three hours later: the first three are too old, the last one is too recent to be removed
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "log.txt");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldPlain), "plain leftover not removed");
+    QVERIFY2(!QFile::exists(path + oldGzip), "gzip leftover not removed");
+    QVERIFY2(!QFile::exists(path + oldZip), qPrintable("zip leftover not removed: " + oldZip));
+    QVERIFY2(QFile::exists(path + recentZip), "recent zip leftover was removed");
+}
+
+
+void
+FileWriterRotations::testRemoveLeftoversBasenameWithRegexCharacters()
+{
+    //the base name must be matched literally: "log+(1)" is not a regular expression
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldFile = "log+(1)" + dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    QString recentFile = "log+(1)" + dt.addSecs(3 * 3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    //this name is matched only if '+' and '(1)' are taken as regular expression operators, it must not be removed
+    QString otherFile = "logg1" + dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    createFile(path + oldFile);
+    createFile(path + recentFile);
+    createFile(path + otherFile);
+    m_filenames << recentFile << otherFile;
+
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "log+(1).txt");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldFile), "leftover with regex characters in the base name not removed");
+    QVERIFY(QFile::exists(path + recentFile));
+    QVERIFY2(QFile::exists(path + otherFile), "a file of another base name was removed");
+}
+
+
+void
+FileWriterRotations::testRemoveLeftoversOnlyOfThisBaseName()
+{
+    //the whole file name must match: another base name that ends with ours, or a file with more after the extension,
+    //belongs to someone else and must stay
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+    const QString suffix = dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX);
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldFile = "log" + suffix + ".txt";
+    QString oldGzip = getCompressedFilename("log" + suffix + "-1.txt", 1);
+    QStringList others;
+    others << "mylog" + suffix + ".txt"                                //another base name ending with ours
+           << getCompressedFilename("mylog" + suffix + ".txt", 1)
+           << getCompressedFilename("mylog" + suffix + ".txt", 2)
+           << "log" + suffix + ".txt.bak"                              //more after the extension
+           << "log" + suffix + ".txtx";
+    createFile(path + oldFile);
+    createFile(path + oldGzip);
+    for (const QString &f : others)
+        createFile(path + f);
+    m_filenames << others;
+
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "log.txt");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldFile), "leftover not removed");
+    QVERIFY2(!QFile::exists(path + oldGzip), "compressed numbered leftover not removed");
+    for (const QString &f : others)
+        QVERIFY2(QFile::exists(path + f), qPrintable("a file that is not a leftover of this writer was removed: " + f));
+}
+
+
+void
+FileWriterRotations::testRemoveLeftoversWithoutExtension()
+{
+    //a log file without extension: its leftovers have no extension either (or only the one of the compression)
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+    const QString suffix = dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX);
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldFile = "noext" + suffix;
+    QString oldGzip = getCompressedFilename("noext" + dt.addSecs(3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX), 1);
+    QString otherFile = "noext" + suffix + ".txt";   //a file with an extension is not ours
+    createFile(path + oldFile);
+    createFile(path + oldGzip);
+    createFile(path + otherFile);
+    m_filenames << otherFile;
+
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "noext");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldFile), "leftover without extension not removed");
+    QVERIFY2(!QFile::exists(path + oldGzip), "compressed leftover without extension not removed");
+    QVERIFY2(QFile::exists(path + otherFile), "a file with an extension was removed");
+}
+
+
+void
+FileWriterRotations::testConcurrentWritesRotateOnce()
+{
+    //Logger::flush() runs writeToDevice() on the calling thread, so threads that flush write and rotate at the same time.
+    //Each rotation must happen once: no file renamed or compressed twice, no line lost.
+    const int nthreads = 8;
+    const int linesPerThread = 3000;
+    m_Config.maxFileNum = 30; //no file is removed by the rotation
+    m_Config.maxFileSize = 1;
+    m_Config.rotationPolicy = UNQL::StrictRotation;
+    m_Config.timeRotationPolicy = UNQL::NoTimeRotation;
+    m_Config.compressionAlgo = 1;
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    setOutputFile(path + "race.txt");
+#ifdef WIN32
+    const qint64 terminator = 2;
+#else
+    const qint64 terminator = 1;
+#endif
+
+    std::atomic<bool> go(false);
+    std::atomic<qint64> loggedBytes(0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < nthreads; ++t) {
+        threads.emplace_back([this, &go, &loggedBytes, t, terminator]() {
+            while (!go.load())
+                std::this_thread::yield();
+            for (int i = 0; i < linesPerThread; ++i) {
+                LogMessage lm("race", UNQL::LOG_INFO, QString("thread %1 line %2 ").arg(t).arg(i) + QString(400, QChar('a' + (i % 26))),
+                              LogMessage::getCurrentTstampString());
+                loggedBytes += lm.message().toLatin1().size() + terminator;
+                appendMessage(lm);
+                writeToDevice(); //what Logger::flush() does
+            }
+        });
+    }
+    go = true;
+    for (std::thread &t : threads)
+        t.join();
+    writeToDevice();
+    QString current = getCurrentLogFilename();
+    stopLogging();
+
+    //strict rotation: race.txt and race-1.txt.gz .. race-N.txt.gz, no uncompressed rotated file
+    QStringList files = QDir(path).entryList(QDir::Files, QDir::Name);
+    QVERIFY2(QFile::exists(current), qPrintable("the current log file is missing: " + current));
+    QStringList archives = files.filter(QRegularExpression("\\.gz$"));
+    QVERIFY2(archives.size() >= 10, qPrintable("too few rotations: " + files.join(", ")));
+    QVERIFY2(files.size() == archives.size() + 1, qPrintable("unexpected files: " + files.join(", ")));
+    for (int i = 1; i <= archives.size(); ++i)
+        QVERIFY2(files.contains(QString("race-%1.txt.gz").arg(i)), qPrintable(QString("race-%1.txt.gz missing: ").arg(i) + files.join(", ")));
+
+    //every logged line is somewhere: the sizes in the gzip footers (ISIZE) plus the current file hold at least the bytes
+    //logged (the writer adds its own messages)
+    qint64 storedBytes = QFileInfo(current).size();
+    for (const QString &a : archives) {
+        QFile f(path + a);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(f.seek(f.size() - 4));
+        const QByteArray isize = f.read(4);
+        QCOMPARE(isize.size(), 4);
+        storedBytes += quint32(quint8(isize[0])) | quint32(quint8(isize[1])) << 8 | quint32(quint8(isize[2])) << 16 | quint32(quint8(isize[3])) << 24;
+    }
+    QVERIFY2(storedBytes >= loggedBytes.load(), qPrintable(QString("lines lost: %1 bytes logged, %2 stored").arg(loggedBytes.load()).arg(storedBytes)));
+
+    //the writer reports nothing wrong (its messages go to the current file)
+    QFile f(current);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QString content = QString::fromLatin1(f.readAll());
+    for (const QString &bad : {QString("Error compressing"), QString("Error removing"), QString("Cannot "), QString("Could not")})
+        QVERIFY2(!content.contains(bad), qPrintable("the writer reported: " + bad));
+}
+
+
+/*!
+ * Compression is made to fail by a directory that has the name of the archive. After the failures the
+ * uncompressed files must stay part of the rotation: none lost, none left behind beyond maxFileNum, no abort.
+ */
+void
+FileWriterRotations::runCompressionFailure(int compressionAlg, UNQL::FileRotationNamingPolicyType policy, bool blockAllArchives)
+{
+    const int maxFiles = 4;
+    const int rotations = 5;
+    const bool strict = (policy == UNQL::StrictRotation);
+
+    m_Config.maxFileNum = maxFiles;
+    m_Config.maxFileSize = 1;
+    m_Config.rotationPolicy = policy;
+    m_Config.compressionAlgo = compressionAlg;
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+
+    //names of the files that get compressed, the archive of each of them becomes a directory
+    QStringList blocked;
+    if (strict) {
+        blocked << "log-1.txt";
+    } else if (blockAllArchives) {
+        blocked << "log.txt";
+        for (int i = 1; i <= rotations + 1; i++)
+            blocked << QString("log-%1.txt").arg(i);
+    } else {
+        blocked << "log-1.txt";
+    }
+    foreach (QString s, blocked) {
+        QVERIFY(QDir().mkpath(path + getCompressedFilename(s, compressionAlg)));
+    }
+
+    setOutputFile(path + "log.txt");
+
+    for (int gen = 0; gen <= rotations; gen++) {
+        {
+            QFile f(getCurrentLogFilename());
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+            f.write(QString("generation-%1\n").arg(gen).toLatin1());
+            f.close();
+        }
+        if (gen == rotations)
+            break;
+
+        if (strict)
+            rotateFileForStrictRotation();
+        else
+            rotateFileForIncrementalNumbers();
+
+        //after this rotation the generations gen, gen-1, ... gen-(maxFiles-2) are in the older files
+        QStringList plainContent;
+        int filesOnDisk = 0;
+        QDir dir(path);
+        foreach (QString name, dir.entryList(QDir::Files)) {
+            filesOnDisk++;
+            if (name.endsWith(".gz") || name.endsWith(".zip"))
+                continue;
+            QFile f(path + name);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            plainContent << QString::fromLatin1(f.readAll());
+        }
+        QString all = plainContent.join("");
+        QString state = QString("after rotation %1: files %2").arg(gen + 1).arg(dir.entryList(QDir::Files).join(","));
+        QVERIFY2(filesOnDisk <= maxFiles, qPrintable("too many files " + state));
+
+        if (strict || blockAllArchives) {
+            //every file is uncompressed so every line of the kept generations has to be readable
+            for (int g = qMax(0, gen - (maxFiles - 2)); g <= gen; g++) {
+                QVERIFY2(all.contains(QString("generation-%1\n").arg(g)),
+                         qPrintable(QString("generation %1 lost, ").arg(g) + state));
+            }
+        }
+    }
+    stopLogging();
+
+    //the archive directories are left by the test: the folder is removed by init() of the next test
+    QVERIFY(QDir(path).removeRecursively());
+    QVERIFY(QDir::current().mkdir(m_currentSubFolder));
+}
+
+void FileWriterRotations::testCompressionFailureStrictGzip()
+{
+    runCompressionFailure(1, UNQL::StrictRotation, true);
+}
+
+void FileWriterRotations::testCompressionFailureStrictZip()
+{
+    runCompressionFailure(2, UNQL::StrictRotation, true);
+}
+
+void FileWriterRotations::testCompressionFailureHigherNewerGzip()
+{
+    runCompressionFailure(1, UNQL::HigherNumbersNewer, true);
+}
+
+void FileWriterRotations::testCompressionFailureHigherNewerZip()
+{
+    runCompressionFailure(2, UNQL::HigherNumbersNewer, true);
+}
+
+void FileWriterRotations::testCompressionFailureHigherNewerOneArchiveGzip()
+{
+    runCompressionFailure(1, UNQL::HigherNumbersNewer, false);
+}
+
+void FileWriterRotations::testCompressionFailureHigherNewerOneArchiveZip()
+{
+    runCompressionFailure(2, UNQL::HigherNumbersNewer, false);
+}
+
+
+
 
 //TODO - check if there is a way to test renaming without exposing the last used file Q
 void
@@ -386,12 +722,13 @@ void FileWriterRotations::testRotateForTimePolicy(int compressionAlg, UNQL::File
     QVERIFY(QFileInfo::exists(path + m_filenames[1]));
 
     qDebug() << "Verifying if " << getFileWithFullPath(getCompressedFilename(m_filenames[2], compressionAlg), path) << "does not exists...";
-    Q_ASSERT(!QFileInfo::exists(getFileWithFullPath(getCompressedFilename(m_filenames[2], compressionAlg), path)));
+    QVERIFY(!QFileInfo::exists(getFileWithFullPath(getCompressedFilename(m_filenames[2], compressionAlg), path)));
     QVERIFY(!QFileInfo::exists(getFileWithFullPath(getCompressedFilename(m_filenames[3], compressionAlg), path)));
     if (compressionAlg != 0) { //verify that uncompressed files are not there
         QVERIFY(!QFileInfo::exists(path + m_filenames[0]));
         qDebug() << "Examining that file " << getFileWithFullPath(getCompressedFilename(m_filenames[1], compressionAlg), path) << "DOES NOT exist";
-        Q_ASSERT(!QFileInfo::exists(getFileWithFullPath(getCompressedFilename(m_filenames[1], compressionAlg), path)));
+        QVERIFY2(!QFileInfo::exists(getFileWithFullPath(getCompressedFilename(m_filenames[1], compressionAlg), path)),
+                 qPrintable("unexpected file " + getFileWithFullPath(getCompressedFilename(m_filenames[1], compressionAlg), path)));
         QVERIFY(!QFileInfo::exists(path + m_filenames[2]));
         QVERIFY(!QFileInfo::exists(path + m_filenames[3]));
     }

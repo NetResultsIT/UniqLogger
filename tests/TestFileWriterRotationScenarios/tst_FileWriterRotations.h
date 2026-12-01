@@ -12,6 +12,7 @@ class FileWriterRotations : public FileWriter
 public:
     explicit FileWriterRotations(WriterConfig wc=WriterConfig());
     void cleanupFiles(QStringList);
+    void runCompressionFailure(int compressionAlg, UNQL::FileRotationNamingPolicyType policy, bool blockAllArchives);
 
 signals:
 
@@ -31,6 +32,21 @@ private slots: //switch to public to ignore some
     void testCalculateLogInfo();
     void testRemoveOldestFiles();
     void testRemoveLeftovers();
+    void testRemoveLeftoversCompressedZipAndGzip();
+    void testRemoveLeftoversBasenameWithRegexCharacters();
+    void testRemoveLeftoversOnlyOfThisBaseName();
+    void testRemoveLeftoversWithoutExtension();
+
+    //Logger::flush() writes on the calling thread: concurrent writes must rotate once
+    void testConcurrentWritesRotateOnce();
+
+    //a failed compression must not lose or leak files (the archive name is taken by a directory)
+    void testCompressionFailureStrictGzip();
+    void testCompressionFailureStrictZip();
+    void testCompressionFailureHigherNewerGzip();
+    void testCompressionFailureHigherNewerZip();
+    void testCompressionFailureHigherNewerOneArchiveGzip();
+    void testCompressionFailureHigherNewerOneArchiveZip();
 
     //time rotation (simple) tests
     void testRotateWithPerMinuteRotation(int compressionAlg=0);
