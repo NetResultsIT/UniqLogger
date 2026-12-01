@@ -15,6 +15,7 @@ class RSyslogWriter: public RemoteWriter
 
 public:
     RSyslogWriter(const QString &i_id, quint8 i_facility, const QString &aServerAddress, quint16 aServerPort, const WriterConfig &wconf);
+    ~RSyslogWriter() override;
     QString getMessageId() const { return m_mid; }
     int getFacility() const { return m_facility; }
 
