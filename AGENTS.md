@@ -1,11 +1,12 @@
 # UniqLogger workspace rules
 
-UniqLogger is a Qt C++ logging library (LGPL-2.1, public on GitHub). It is built with qmake (`lib/uniqlogger.pro`),
-as a shared library on Linux, macOS and Windows, a static library on iOS and a shared library on Android. Mobile
-builds need Qt 6 (Android 6.8.4 or newer). The desktop code must still build with Qt 5: the pull request checks
-build the library with Qt 5 on Linux (Ubuntu 22.04), macOS and 32-bit Windows (the checks without "(Qt6)" in their
-name; their Qt 5 versions are not known here). A Qt 6 only API breaks them: check the library with Docker `ubuntu:22.04`
-and `qtbase5-dev` (Qt 5.15); whether the checks build the tests is not known here. Other libraries link against it. Changes go to `master` of the public repository through pull requests.
+UniqLogger is a Qt C++ logging library (LGPL-2.1, public on GitHub). It is built with qmake (`lib/uniqlogger.pro`), as a
+shared library on Linux, macOS and Windows, a static library on iOS and a shared library on Android. Mobile builds need
+Qt 6 (Android 6.8.4 or newer). The desktop code must still build with Qt 5: the pull request checks build the library
+with Qt 5 on Linux (Ubuntu 22.04), macOS and 32-bit Windows (the checks without "(Qt6)" in their name; their Qt 5
+versions are not known here). A Qt 6 only API breaks them: check the library with Docker `ubuntu:22.04` and
+`qtbase5-dev` (Qt 5.15); whether the checks build the tests is not known here. Other libraries link against it. Changes
+go to `master` of the public repository through pull requests.
 
 ## Project facts
 The core rules below refer to these facts.
