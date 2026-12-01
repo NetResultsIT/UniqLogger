@@ -277,6 +277,7 @@ private:
     void removeIfExists(const QString &path) const;
 
 private slots:
+    void initTestCase();
     void test_defaultOverloadPreservesPercentSigns();
     void test_defaultInstanceNameIsUnql();
     void test_instanceTagCanBeEnabledAndDisabled();
@@ -317,6 +318,14 @@ private slots:
     void test_dbWriterDormantLifecycleAndPurge();
 #endif
 };
+
+void TestRegressionCoverage::initTestCase()
+{
+    // On macOS, Qt's Secure Transport backend imports a TLS server's certificate and private key into the user's
+    // login keychain, and every rebuilt test binary must then be allowed to use the key (a system dialog). With this
+    // variable Qt uses a temporary keychain instead. It must be set before the first TLS server starts.
+    qputenv("QT_SSL_USE_TEMPORARY_KEYCHAIN", "1");
+}
 
 QString TestRegressionCoverage::uniqueName(const QString &prefix) const
 {
