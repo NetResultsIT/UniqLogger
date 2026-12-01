@@ -58,7 +58,11 @@ RemoteWriter::~RemoteWriter()
   If a connection attempt is in progress (on the writer's own thread, as UniqLogger::purgeUnusedWriters() does
   through deleteLater()), it waits for the attempt to end, at most 2 seconds (and never beyond the 10 seconds
   connection timeout), so that the queued messages are sent if the server answers in time. Callers of
-  purgeUnusedWriters() do not wait for it; other writers sharing the writer's thread do.
+  purgeUnusedWriters() do not wait for it, but the other writers sharing the writer's thread do (their flush() and
+  UniqLogger::flushAllWriters() wait behind it): this bounded wait is the one exception to "never block the writer
+  thread", chosen over losing the queued messages. Nothing waits when no message is queued.
+  \note The sockets are flushed once, without waiting: what the system does not accept at once (a large backlog on a
+        slow connection) is lost when the socket is destroyed.
   */
 void
 RemoteWriter::finalFlush()

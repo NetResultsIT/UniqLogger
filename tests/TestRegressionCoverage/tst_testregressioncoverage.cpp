@@ -985,7 +985,7 @@ void TestRegressionCoverage::test_deleteLoggerDoesNotWaitForTlsHandshake()
 
     QVERIFY2(elapsed < 1000, qPrintable(QString("delete logger + purgeUnusedWriters() took %1 ms during a stalled TLS handshake").arg(elapsed)));
 
-    // the writer thread may still wait for the end of the attempt (at most 10 s) before it destroys the writer
+    // the writer thread may still wait for the end of the attempt (at most 2 s) before it destroys the writer
     QVERIFY2(QTest::qWaitFor([&]() { return rwGuard.isNull(); }, 20000), "The purged writer was not destroyed");
     QVERIFY2(QTest::qWaitFor([&]() { return srv.peerClosed >= 1; }, 5000), "The server did not see the client close");
 }

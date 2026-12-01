@@ -87,7 +87,9 @@ from two threads, and which `config.pri` switches the test needs.
   thread, except `RemoteWriter::flush()`: it runs `writeToDevice()` on the writer's thread through a
   `Qt::BlockingQueuedConnection` (sockets belong to that thread), so the caller waits for whatever that pool thread
   is doing. Never block the writer thread (no `waitFor*`): connections are started without waiting and finished by
-  the socket signals. `UniqLogger::muxDeviceCounter` is held while writers are flushed or deactivated, so the lock
+  the socket signals. One bounded exception: `RemoteWriter::finalFlush()` (destructor) waits at most 2 s for a
+  connection attempt in progress when messages are queued, so they are not lost; the other writers of that pool
+  thread wait meanwhile. `UniqLogger::muxDeviceCounter` is held while writers are flushed or deactivated, so the lock
   order is `muxDeviceCounter` first, then the writer's `mutex`. Do not take them in the other order.
 - A virtual call in a base destructor runs the base version: a writer subclass that formats messages
   (`RSyslogWriter::getMessage`) writes its last messages in its own destructor (`RemoteWriter::finalFlush`).
