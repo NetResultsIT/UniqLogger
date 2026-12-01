@@ -13,6 +13,17 @@ Network writers are clients over TCP connections (with optional TLS encryption)
 Console writers can have different colors (currently not on windows)
 File writers have the ability to use log-rotation (time and/or size based) and file compression (both zip and gzip)
 
+### Rotated and compressed files
+- A rotated file is compressed into `<name>.gz` or `<name>.zip`; a zip archive holds one file, named like the rotated
+  log file when it was compressed.
+- With `StrictRotation` the archives are renamed at every rotation (`log-1.txt.zip` becomes `log-2.txt.zip`) and are not
+  rewritten: the file inside a zip archive keeps the name it had when it was compressed (`log-2.txt.zip` contains
+  `log-1.txt`). gzip archives store no name, so `gunzip log-2.txt.gz` gives `log-2.txt`.
+- If a compression fails, the rotated file stays uncompressed and keeps its place in the rotation; the failure is
+  reported in the log file.
+- At start, files of an earlier run with time rotation (also compressed ones) are removed when they are older than the
+  rotation period.
+
 Loggers have different levels of logging and you can be set so that a minimum level has to be achieved
 before the actual message gets dispatched to the writers.
 

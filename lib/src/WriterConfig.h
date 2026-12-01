@@ -8,7 +8,8 @@
 namespace UNQL {
 
 enum FileRotationNamingPolicyType {
-    StrictRotation,     /*!< New logs are inserted in file with lower numbers and all old logs are moved / renamed to files with a higher number (similar to logrotate) */
+    StrictRotation,     /*!< New logs are inserted in file with lower numbers and all old logs are moved / renamed to files with a higher number (similar to logrotate).
+                             Compressed files are renamed, not rewritten: the file inside a zip archive keeps the name it had when it was compressed (log-2.txt.zip contains log-1.txt) */
     HigherNumbersNewer  /*!< New logs are inserted in files with a higher number, no renaming / moving of files */
 };
 
