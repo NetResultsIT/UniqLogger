@@ -150,7 +150,7 @@ void trustCertificate(const QSslCertificate &cert)
     QSslConfiguration::setDefaultConfiguration(cfg);
 }
 
-bool listenWithCertificate(QSslServer &server, const char *certPem)
+bool listenWithCertificate(QSslServer &server, const char *certPem, const QHostAddress &address = QHostAddress::LocalHost)
 {
     const QList<QSslCertificate> chain = QSslCertificate::fromData(QByteArray(certPem), QSsl::Pem);
     const QSslKey key(QByteArray(kTestTlsKeyPem), QSsl::Rsa, QSsl::Pem);
@@ -161,7 +161,22 @@ bool listenWithCertificate(QSslServer &server, const char *certPem)
     cfg.setPrivateKey(key);
     cfg.setPeerVerifyMode(QSslSocket::VerifyNone);
     server.setSslConfiguration(cfg);
-    return server.listen(QHostAddress::Any, 0);
+    return server.listen(address, 0);
+}
+
+// Schannel (Windows) does not use the CA certificates that the application sets, so the writer cannot trust the test
+// certificate there: the TLS tests do not run on it (not verified on Windows).
+bool tlsTestsUnsupported(QString &reason)
+{
+    if (!QSslSocket::supportsSsl()) {
+        reason = "No TLS backend available";
+        return true;
+    }
+    if (QSslSocket::activeBackend() == QLatin1String("schannel")) {
+        reason = "Schannel ignores the CA certificates set by the application: TLS tests not run";
+        return true;
+    }
+    return false;
 }
 #endif
 
@@ -230,7 +245,8 @@ QString checkSyslogOctetStream(const QByteArray &stream)
         return "not a valid octet counted stream: " + QString::fromLatin1(stream.left(300));
     int multiline = 0;
     bool openedWithConfig = false;
-    for (const QByteArray &f : std::as_const(frames)) {
+    const QList<QByteArray> &constFrames = frames; // no std::as_const: C++17 is not set for Qt 5
+    for (const QByteArray &f : constFrames) {
         if (!f.startsWith('<'))
             return "frame does not start with '<': " + QString::fromUtf8(f);
         if (f.contains("line1\nline2"))
@@ -304,6 +320,7 @@ private slots:
     void test_networkWriterTransmitsUtf8OverTcp();
     void test_rsyslogUdpDatagramIsRfc5424();
     void test_rsyslogCustomTimestampFormatStillHasTimestamp();
+    void test_rsyslogTimestampIsTimeOfEvent();
     void test_rsyslogTcpUsesOctetCounting();
     void test_rsyslogInvalidFacilityIsReported();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
@@ -1215,6 +1232,42 @@ void TestRegressionCoverage::test_rsyslogCustomTimestampFormatStillHasTimestamp(
     ul->purgeUnusedWriters();
 }
 
+void TestRegressionCoverage::test_rsyslogTimestampIsTimeOfEvent()
+{
+    // With the default time stamp format the TIMESTAMP is the time the message was logged, not the time it was sent
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 3600; //sent only by the flush below
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_evt"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogEvtLogger", "EVT_ID", 16, "127.0.0.1", receiver.localPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QDateTime loggedAt = QDateTime::currentDateTime();
+    logger->log(UNQL::LOG_INFO, "%s", "event time");
+    QTest::qWait(3000);
+    const QDateTime sentAt = QDateTime::currentDateTime();
+    logger->flush();
+
+    QList<QByteArray> all;
+    const QByteArray datagram = receiveDatagramContaining(receiver, "event time", all);
+    QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+    const QStringList tokens = QString::fromUtf8(datagram).split(' ');
+    QVERIFY2(tokens.size() > 2, datagram.constData());
+    const QDateTime ts = QDateTime::fromString(tokens.at(1), Qt::ISODateWithMs);
+    QVERIFY2(ts.isValid(), datagram.constData());
+    //the default format has whole seconds
+    QVERIFY2(qAbs(ts.msecsTo(loggedAt)) < 1500, qPrintable(tokens.at(1) + " is not the time of the event " + loggedAt.toString(Qt::ISODateWithMs)));
+    QVERIFY2(ts.msecsTo(sentAt) > 1500, qPrintable(tokens.at(1) + " is the time of sending"));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
 void TestRegressionCoverage::test_rsyslogTcpUsesOctetCounting()
 {
     QTcpServer server;
@@ -1291,7 +1344,8 @@ void TestRegressionCoverage::test_rsyslogInvalidFacilityIsReported()
             all.append(d);
         }
         bool warned = false;
-        for (const QByteArray &d : std::as_const(all))
+        const QList<QByteArray> &constAll = all; // no std::as_const: C++17 is not set for Qt 5
+        for (const QByteArray &d : constAll)
             warned = warned || d.contains("0-23");
         QVERIFY2(warned, "no datagram reports the facility range");
 
@@ -1327,8 +1381,9 @@ void TestRegressionCoverage::test_rsyslogInvalidFacilityIsReported()
 #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
 void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTls()
 {
-    if (!QSslSocket::supportsSsl())
-        QSKIP("No TLS backend available");
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
 
     // Declared first: it must outlive the logger, whose socket copies the default configuration.
     DefaultSslConfigGuard guard;
@@ -1379,8 +1434,9 @@ void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTls()
 
 void TestRegressionCoverage::test_rsyslogTlsUsesOctetCounting()
 {
-    if (!QSslSocket::supportsSsl())
-        QSKIP("No TLS backend available");
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
 
     // Declared first: it must outlive the logger (see test_networkWriterTransmitsUtf8OverTls).
     DefaultSslConfigGuard guard;
@@ -1433,29 +1489,24 @@ void TestRegressionCoverage::test_tlsWriterChecksConfiguredHostName()
 {
     // The certificate names only "localhost". The writer must check it against the host name it was given, not
     // against the IP address it resolves the name to (RFC 5425 5.2).
-    if (!QSslSocket::supportsSsl())
-        QSKIP("No TLS backend available");
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
 
     DefaultSslConfigGuard guard;
     const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertDnsOnlyPem), QSsl::Pem);
     QVERIFY(!certs.isEmpty());
     trustCertificate(certs.first());
 
-    QSslServer server;
-    server.setHandshakeTimeout(30000);
-    QVERIFY(listenWithCertificate(server, kTestTlsCertDnsOnlyPem));
-
-    // The writer connects to the first address of "localhost" (::1 on most systems): skip where it is not reachable.
+    // The writer connects to the first address of "localhost" (::1 on most systems): the server listens there.
     const QList<QHostAddress> addresses = QHostInfo::fromName("localhost").addresses();
     if (addresses.isEmpty())
         QSKIP("localhost does not resolve");
-    {
-        QTcpSocket probe;
-        probe.connectToHost(addresses.first(), server.serverPort());
-        if (!probe.waitForConnected(2000))
-            QSKIP(qPrintable(QString("localhost (%1) is not reachable").arg(addresses.first().toString())));
-        probe.abort();
-    }
+
+    QSslServer server;
+    server.setHandshakeTimeout(30000);
+    if (!listenWithCertificate(server, kTestTlsCertDnsOnlyPem, addresses.first()))
+        QSKIP(qPrintable(QString("cannot listen on localhost (%1)").arg(addresses.first().toString())));
 
     // No flush() from this thread while the writer connects (see test_networkWriterTransmitsUtf8OverTls).
     WriterConfig wc;
@@ -1490,10 +1541,12 @@ void TestRegressionCoverage::test_tlsWriterChecksConfiguredHostName()
 void TestRegressionCoverage::test_tlsWriterRejectsHostNameMismatch()
 {
     // Same certificate (valid only for "localhost"), writer created for "127.0.0.1": the writer must refuse the
-    // server. The server side of the handshake completes before the client checks the certificate, so the check is
-    // that the writer closes the connection without sending anything.
-    if (!QSslSocket::supportsSsl())
-        QSKIP("No TLS backend available");
+    // server and send nothing. Depending on the TLS backend the client refuses the certificate before the server side
+    // of the handshake ends (OpenSSL: the server sees an error) or after it (Secure Transport: the server gets a
+    // connection that the client closes without sending anything). Both are accepted.
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
 
     DefaultSslConfigGuard guard;
     const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertDnsOnlyPem), QSsl::Pem);
@@ -1503,6 +1556,10 @@ void TestRegressionCoverage::test_tlsWriterRejectsHostNameMismatch()
     QSslServer server;
     server.setHandshakeTimeout(30000);
     QVERIFY(listenWithCertificate(server, kTestTlsCertDnsOnlyPem));
+    int handshakesStarted = 0;
+    int serverErrors = 0;
+    connect(&server, &QSslServer::startedEncryptionHandshake, this, [&](QSslSocket *) { ++handshakesStarted; });
+    connect(&server, &QSslServer::errorOccurred, this, [&](QSslSocket *, QAbstractSocket::SocketError) { ++serverErrors; });
 
     WriterConfig wc;
     wc.netProtocol = UNQL::TLS;
@@ -1515,18 +1572,24 @@ void TestRegressionCoverage::test_tlsWriterRejectsHostNameMismatch()
     QCOMPARE(ok, UNQL::UnqlErrorNoError);
     logger->log(UNQL::LOG_INFO, "%s", "must not be sent");
 
-    QVERIFY2(QTest::qWaitFor([&] { return server.hasPendingConnections(); }, 30000), "the writer never connected");
-    QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
-    QVERIFY(sock != nullptr);
+    QVERIFY2(QTest::qWaitFor([&] { return server.hasPendingConnections() || serverErrors > 0; }, 30000),
+             qPrintable(QString("the handshake neither failed nor completed (handshakes started: %1)").arg(handshakesStarted)));
+    QVERIFY(handshakesStarted > 0);
 
-    QByteArray received;
-    const bool closed = QTest::qWaitFor([&] {
+    if (server.hasPendingConnections()) {
+        // the server side completed: the client must close without sending anything
+        QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+        QVERIFY(sock != nullptr);
+        QByteArray received;
+        const bool closed = QTest::qWaitFor([&] {
+            received += sock->readAll();
+            return sock->state() == QAbstractSocket::UnconnectedState;
+        }, 15000);
         received += sock->readAll();
-        return sock->state() == QAbstractSocket::UnconnectedState;
-    }, 15000);
-    received += sock->readAll();
-    QVERIFY2(closed, "the writer kept a connection to a server whose certificate does not match its host");
-    QVERIFY2(received.isEmpty(), received.constData());
+        QVERIFY2(closed, "the writer kept a connection to a server whose certificate does not match its host");
+        QVERIFY2(received.isEmpty(), received.constData());
+    }
+    // else: the handshake failed on the server side, no application data can have been sent
 
     delete logger;
     ul->purgeUnusedWriters();

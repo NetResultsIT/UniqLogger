@@ -12,6 +12,14 @@ TestSysLogMessage::TestSysLogMessage()
 
 }
 
+void TestSysLogMessage::initTestCase()
+{
+#ifdef Q_OS_WINDOWS
+    // SysLogMessageFactory is not exported by the Windows DLL, the test bodies are not compiled there
+    QSKIP("SysLogMessageFactory is not exported on Windows: not tested there");
+#endif
+}
+
 void TestSysLogMessage::test_case1()
 {
 #ifndef Q_OS_WINDOWS

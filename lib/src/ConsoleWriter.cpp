@@ -76,7 +76,8 @@ ConsoleWriter::write(const LogMessage &log)
 #if !defined(WIN32) && !defined(Q_OS_IOS)
     std::cerr << getColorCode(log.level()).toLocal8Bit().constData();
 #endif
-    // console output uses the local 8-bit encoding (UTF-8 on Unix-like systems, the ANSI code page on Windows) so Windows consoles keep showing Latin-1 text
+    // console output uses the local 8-bit encoding (UTF-8 on Unix-like systems, with Qt 5 the locale's; the ANSI code page on
+    // Windows, where characters it lacks become '?' or a similar letter) so Windows consoles keep showing Latin-1 text
     std::cerr << log.message().toLocal8Bit().constData();
 
     //windows console does not support color codes

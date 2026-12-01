@@ -427,7 +427,8 @@ UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, 
         characters become '_', and they are cut to the lengths of the RFC. A MSG with non-ASCII characters starts with
         the UTF-8 BOM.
   \note A facility outside 0-23 makes the function report UNQL::UnqlErrorImpossibleToCreateWriter in ok (since 1.4.0):
-        the logger is created and the writer uses facility 1 (user-level messages).
+        the logger is created and works: a new writer uses facility 1 (user-level messages), an existing writer for the
+        same server keeps its facility.
   \return a pointer to the logger class created
   */
 Logger*
@@ -474,7 +475,9 @@ UniqLogger::createDbLogger(const QString & i_logname, const QString &aDbFileName
   \param logName the module name for this logger
   \param scheme the color scheme in which this logger will going to write messages with
   \param wc the writerConfig class containing confguration options for this writer
-  \note Messages are written in the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows (since 1.4.0; Latin-1 before).
+  \note Messages are written in the local 8-bit encoding: UTF-8 on Unix-like systems (with Qt 5: the encoding of the locale),
+        the ANSI code page on Windows, where characters missing from it become '?' or a similar letter (since 1.4.0;
+        Latin-1 before).
   \return the pointer to the logger class created or a null pointer if something went wrong
   */
 Logger*
@@ -664,7 +667,8 @@ LogWriter &UniqLogger::getNetworkWriter(const QString & i_ha, int i_port, const 
   \note The messages follow RFC 5424 (since 1.4.0): see createRSyslogLogger() for the framing, the TIMESTAMP and the
         header fields.
   \note A facility outside 0-23 sets ok to UNQL::UnqlErrorImpossibleToCreateWriter (since 1.4.0): the writer is
-        returned anyway, it uses facility 1 (user-level messages) and sends a warning message about it.
+        returned anyway and sends a warning message about it. A new writer uses facility 1 (user-level messages); an
+        existing writer for the same server keeps the facility it was created with.
   \return a reference to the logwriter class created
   */
 LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, const QString & i_ha, int i_port, const WriterConfig &wc, int &ok)
@@ -677,6 +681,9 @@ LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, 
     const quint8 facility = badFacility ? quint8(1) : i_facility;
     const LogMessage facilityWarning(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING,
             QString("Syslog facility %1 is outside the range 0-23 of RFC 5424: using 1 (user-level messages)").arg(i_facility),
+            LogMessage::getCurrentTstampString());
+    const LogMessage facilityWarningShared(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING,
+            QString("Syslog facility %1 is outside the range 0-23 of RFC 5424: the existing writer for this server is used, with the facility it was created with").arg(i_facility),
             LogMessage::getCurrentTstampString());
 
     QMutexLocker ml(&muxDeviceCounter);
@@ -702,7 +709,7 @@ LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, 
             if (badFacility) {
                 if (ok != UNQL::UnqlErrorWriterConfigIncompatible)
                     ok = UNQL::UnqlErrorImpossibleToCreateWriter;
-                rw->appendMessage(facilityWarning);
+                rw->appendMessage(facilityWarningShared);
             }
             return *rw;
         }

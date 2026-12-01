@@ -45,7 +45,8 @@ Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QSt
 - ASCII output is unchanged. No BOM is written, except at the start of a syslog message body that contains
   non-ASCII characters, as RFC 5424 requires.
 - A log file written by an older version and appended to by 1.4.0 contains both encodings.
-- The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows.
+- The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems (with Qt 5: the encoding of the locale),
+  the ANSI code page on Windows, where characters missing from it become `?` or a similar letter (`Ω` becomes `O`).
 - The database writer stores text as before.
 
 ### Syslog
@@ -58,8 +59,9 @@ The syslog writer (`createRSyslogLogger`, `getRSyslogWriter`) sends RFC 5424 mes
   format; when a custom format is set with `setTimeStampFormat()`, it is the time of sending.
 - HOSTNAME, APP-NAME, PROCID and MSGID contain only printable US-ASCII: spaces and other characters become `_`, and
   the fields are cut to the lengths of the RFC (255, 48, 128, 32). An empty field is sent as `-`.
-- The facility must be 0-23. Another value is reported with `UnqlErrorImpossibleToCreateWriter` in `ok`; the writer
-  uses facility 1 (user-level messages) and sends a warning message.
+- The facility must be 0-23. Another value is reported with `UnqlErrorImpossibleToCreateWriter` in `ok`, but the
+  logger is created and works: a new writer uses facility 1 (user-level messages), an existing writer for the same server
+  keeps its facility; the writer sends a warning message.
 
 Refer to lib/00-Compile file for compilation instructions
 

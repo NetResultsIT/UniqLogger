@@ -9,6 +9,7 @@ class TestSysLogMessage : public QObject
 public:
     TestSysLogMessage();
 private slots:
+    void initTestCase();
     void test_case1();
     void test_case2();
     void test_utf8BodyStartsWithBom();
