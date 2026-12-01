@@ -31,8 +31,11 @@
 #include <QSslSocket>
 #include <QTcpServer>
 #include <QHostInfo>
+#include <QElapsedTimer>
+#include <QMutexLocker>
 #include <QTcpSocket>
 #include <QUdpSocket>
+#include <RemoteWriter.h>
 #include <RSyslogWriter.h>
 #include <SysLogMessageFactory.h>
 #endif
@@ -283,6 +286,70 @@ struct CerrRedirect
 };
 }
 
+#ifdef ENABLE_UNQL_NETLOG
+// A TCP server on 127.0.0.1 used as the far end of the network writers.
+//  Keep:           accepts, keeps the sockets, never answers (a TLS client stalls in its handshake)
+//  CloseAtOnce:    closes every accepted socket right away
+//  CloseAfterText: closes the first accepted socket as soon as the received bytes contain closeText
+class FakeServer : public QObject
+{
+public:
+    enum Mode { Keep, CloseAtOnce, CloseAfterText };
+
+    QTcpServer server;
+    int accepted = 0;
+    int peerClosed = 0;
+    QByteArray data;
+    QByteArray closeText;
+
+    explicit FakeServer(Mode mode = Keep) : m_mode(mode) {}
+
+    bool listenOn(quint16 port = 0)
+    {
+        connect(&server, &QTcpServer::newConnection, this, [this]() {
+            while (server.hasPendingConnections()) {
+                QTcpSocket *s = server.nextPendingConnection();
+                s->setParent(this);
+                ++accepted;
+                connect(s, &QTcpSocket::disconnected, this, [this]() { ++peerClosed; });
+                connect(s, &QTcpSocket::readyRead, this, [this, s]() {
+                    data += s->readAll();
+                    if (m_mode == CloseAfterText && !m_closedFirst && data.contains(closeText)) {
+                        m_closedFirst = true;
+                        s->close();
+                    }
+                });
+                if (m_mode == CloseAtOnce)
+                    s->close();
+            }
+        });
+        return server.listen(QHostAddress::LocalHost, port);
+    }
+
+    quint16 port() const { return server.serverPort(); }
+
+private:
+    Mode m_mode;
+    bool m_closedFirst = false;
+};
+
+// Gives the tests access to the queue of the writer (the "Connection fail" messages)
+class ProbeWriter : public RemoteWriter
+{
+public:
+    using RemoteWriter::RemoteWriter;
+
+    QStringList queuedTexts()
+    {
+        QMutexLocker ml(&mutex);
+        QStringList l;
+        for (const LogMessage &m : m_logMessageList)
+            l << m.message();
+        return l;
+    }
+};
+#endif
+
 class TestRegressionCoverage : public QObject
 {
     Q_OBJECT
@@ -329,6 +396,19 @@ private slots:
     void test_tlsWriterChecksConfiguredHostName();
     void test_tlsWriterRejectsHostNameMismatch();
 #endif
+    void test_tcpDeleteLoggerWithPurgeDeliversQueuedMessage();
+    void test_tcpDeleteLoggerDormantDeliversQueuedMessage();
+    void test_flushDoesNotWaitForTlsHandshake();
+    void test_flushAllWritersDoesNotWaitForTlsHandshake();
+    void test_deleteLoggerDoesNotWaitForTlsHandshake();
+    void test_fileWriterFlushesWhileTlsHandshakeStalls();
+    void test_tlsConnectTimesOutAndRetries();
+    void test_tcpWriterConnectsWhenServerStartsLater();
+#ifndef Q_OS_WIN
+    void test_failedTlsAttemptsAreCountedOnce();
+#endif
+    void test_tcpWriterReconnectsAfterServerClosed();
+    void test_rsyslogTcpDeleteLoggerKeepsSyslogFormat();
 #endif
 #ifdef ENABLE_UNQL_DBLOG
     void test_dbWriterCreatesTableAndLogsEvents();
@@ -1397,9 +1477,9 @@ void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTls()
     server.setHandshakeTimeout(30000);
     QVERIFY(listenWithCertificate(server, kTestTlsCertIpAndDnsPem));
 
-    // The writer flushes on its own timer. The test must not call flush() while the writer connects: flush()
-    // waits for the writer's thread, which is blocked in waitForEncrypted() until this thread lets the server
-    // finish the handshake, so both would wait for the writer's 10 s timeout.
+    // The server's side of the handshake runs on this thread: the test waits with QTest::qWaitFor, which processes
+    // events. A flush() before the handshake ends would not send anything (the messages stay queued until the
+    // writer is connected), so the writer flushes on its own timer.
     WriterConfig wc;
     wc.netProtocol = UNQL::TLS;
     wc.writerFlushSecs = 1;
@@ -1448,7 +1528,7 @@ void TestRegressionCoverage::test_rsyslogTlsUsesOctetCounting()
     server.setHandshakeTimeout(30000);
     QVERIFY(listenWithCertificate(server, kTestTlsCertIpAndDnsPem));
 
-    // No flush() from this thread while the writer connects (see test_networkWriterTransmitsUtf8OverTls).
+    // The writer flushes on its own timer (see test_networkWriterTransmitsUtf8OverTls).
     WriterConfig wc;
     wc.netProtocol = UNQL::TLS;
     wc.writerFlushSecs = 1;
@@ -1508,7 +1588,7 @@ void TestRegressionCoverage::test_tlsWriterChecksConfiguredHostName()
     if (!listenWithCertificate(server, kTestTlsCertDnsOnlyPem, addresses.first()))
         QSKIP(qPrintable(QString("cannot listen on localhost (%1)").arg(addresses.first().toString())));
 
-    // No flush() from this thread while the writer connects (see test_networkWriterTransmitsUtf8OverTls).
+    // The writer flushes on its own timer (see test_networkWriterTransmitsUtf8OverTls).
     WriterConfig wc;
     wc.netProtocol = UNQL::TLS;
     wc.writerFlushSecs = 1;
@@ -1597,6 +1677,375 @@ void TestRegressionCoverage::test_tlsWriterRejectsHostNameMismatch()
     server.close();
 }
 #endif
+
+void TestRegressionCoverage::test_tcpDeleteLoggerWithPurgeDeliversQueuedMessage()
+{
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 3600;
+    wc.reconnectionSecs = 1;
+
+    const QString text = "T0a_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t0a"), 1);
+    Logger *logger = ul->createNetworkLogger("T0aLogger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text.toLatin1()); }, 2000),
+             "The server did not receive the message of a deleted logger");
+}
+
+void TestRegressionCoverage::test_rsyslogTcpDeleteLoggerKeepsSyslogFormat()
+{
+    // the messages still queued when a syslog writer is destroyed must be sent as syslog messages: the final flush
+    // must not run in ~RemoteWriter, where RSyslogWriter::getMessage() is no longer reachable
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 3600;
+    wc.reconnectionSecs = 1;
+
+    const QString text = "Tsys_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tsys"), 1);
+    Logger *logger = ul->createRSyslogLogger("TsysLogger", "MSGID", 16, "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    // the stream is octet counted (RFC 6587 3.4.1): wait until it holds the text in complete frames
+    QList<QByteArray> frames;
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text.toUtf8()) && parseOctetFrames(srv.data, frames); }, 3000),
+             qPrintable("The server did not receive the message of a deleted syslog logger in complete frames: "
+                        + QString::fromUtf8(srv.data.left(300))));
+    // a message formatted without the syslog header starts with its time stamp "[yyyy-..." instead of "<PRI>"
+    int checked = 0;
+    for (const QByteArray &frame : frames) {
+        QVERIFY2(frame.startsWith("<"), qPrintable("A message without the syslog header was sent: " + QString::fromUtf8(frame)));
+        if (frame.contains(text.toUtf8()) || frame.contains("LogWriter Started"))
+            ++checked;
+    }
+    QVERIFY(checked >= 2);
+}
+
+void TestRegressionCoverage::test_tcpDeleteLoggerDormantDeliversQueuedMessage()
+{
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 3600;
+    wc.reconnectionSecs = 1;
+
+    const QString text = "T0b_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t0b"), 1);
+    Logger *logger = ul->createNetworkLogger("T0bLogger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+    delete logger; // the writer becomes dormant, no purge
+
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text.toLatin1()); }, 2000),
+             "The server did not receive the message of a deleted logger (dormant writer)");
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_flushDoesNotWaitForTlsHandshake()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 3600;
+
+    const QString text = "T1_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t1"), 1);
+    Logger *logger = ul->createNetworkLogger("T1Logger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+    QVERIFY2(QTest::qWaitFor([&]() { return !srv.data.isEmpty(); }, 10000), "No ClientHello arrived");
+
+    QElapsedTimer t;
+    t.start();
+    logger->flush();
+    const qint64 elapsed = t.elapsed();
+
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QVERIFY2(elapsed < 1000, qPrintable(QString("flush() took %1 ms during a stalled TLS handshake").arg(elapsed)));
+    QVERIFY2(!srv.data.contains(text.toLatin1()), "The log text reached a server that never completed the handshake");
+}
+
+void TestRegressionCoverage::test_flushAllWritersDoesNotWaitForTlsHandshake()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t2"), 1);
+    Logger *logger = ul->createNetworkLogger("T2Logger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "T2 message");
+    QVERIFY2(QTest::qWaitFor([&]() { return !srv.data.isEmpty(); }, 10000), "No ClientHello arrived");
+
+    QElapsedTimer t;
+    t.start();
+    ul->flushAllWriters();
+    const qint64 elapsed = t.elapsed();
+
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QVERIFY2(elapsed < 1000, qPrintable(QString("flushAllWriters() took %1 ms during a stalled TLS handshake").arg(elapsed)));
+}
+
+void TestRegressionCoverage::test_deleteLoggerDoesNotWaitForTlsHandshake()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t3"), 1);
+    LogWriter &rw = ul->getNetworkWriter("127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QPointer<LogWriter> rwGuard(&rw);
+
+    Logger *logger = ul->createDummyLogger("T3Logger", wc);
+    QCOMPARE(ul->addWriterToLogger(logger, rw), 0);
+    logger->log(UNQL::LOG_INFO, "T3 message");
+    QVERIFY2(QTest::qWaitFor([&]() { return !srv.data.isEmpty(); }, 10000), "No ClientHello arrived");
+
+    QElapsedTimer t;
+    t.start();
+    delete logger;
+    ul->purgeUnusedWriters();
+    const qint64 elapsed = t.elapsed();
+
+    QVERIFY2(elapsed < 1000, qPrintable(QString("delete logger + purgeUnusedWriters() took %1 ms during a stalled TLS handshake").arg(elapsed)));
+
+    // the writer thread may still wait for the end of the attempt (at most 2 s) before it destroys the writer
+    QVERIFY2(QTest::qWaitFor([&]() { return rwGuard.isNull(); }, 20000), "The purged writer was not destroyed");
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.peerClosed >= 1; }, 5000), "The server did not see the client close");
+}
+
+void TestRegressionCoverage::test_fileWriterFlushesWhileTlsHandshakeStalls()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    const QString fileName = uniqueName("regression_t4") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig fwc;
+    fwc.writerFlushSecs = 1;
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t4"), 1);
+    Logger *fileLogger = ul->createFileLogger("T4File", fileName, fwc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    Logger *netLogger = ul->createNetworkLogger("T4Net", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    QVERIFY2(QTest::qWaitFor([&]() { return !srv.data.isEmpty(); }, 10000), "No ClientHello arrived");
+
+    const QString marker = "T4_marker_" + uniqueName("x");
+    fileLogger->log(UNQL::LOG_INFO, "%s", qPrintable(marker));
+    const bool found = QTest::qWaitFor([&]() { return readFile(fileName).contains(marker); }, 3000);
+
+    delete netLogger;
+    delete fileLogger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+
+    QVERIFY2(found, "The file writer did not flush within 3 s while the TLS writer was stalled");
+}
+
+void TestRegressionCoverage::test_tlsConnectTimesOutAndRetries()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv;
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 1;
+
+    const QString text = "T5_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t5"), 1);
+    Logger *logger = ul->createNetworkLogger("T5Logger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.accepted >= 1; }, 10000), "No connection arrived");
+
+    // no overlapping attempts while the first one is still running (it times out after 10 s)
+    QTest::qWait(8000);
+    const int acceptedDuring = srv.accepted;
+
+    const bool retried = QTest::qWaitFor([&]() { return srv.accepted >= 2; }, 15000);
+    const int closedByClient = srv.peerClosed;
+    const bool textLeaked = srv.data.contains(text.toLatin1());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QCOMPARE(acceptedDuring, 1);
+    QVERIFY2(retried, "The writer never retried after a stalled TLS handshake");
+    QVERIFY2(closedByClient >= 1, "The client did not close the stalled connection");
+    QVERIFY2(!textLeaked, "The log text reached a server that never completed the handshake");
+}
+
+void TestRegressionCoverage::test_tcpWriterConnectsWhenServerStartsLater()
+{
+    quint16 port = 0;
+    {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        port = probe.serverPort();
+        probe.close();
+    }
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.reconnectionSecs = 1;
+    wc.writerFlushSecs = 1;
+
+    const QString text = "T6_message_" + uniqueName("x");
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t6"), 1);
+    Logger *logger = ul->createNetworkLogger("T6Logger", "127.0.0.1", port, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text));
+
+    QTest::qWait(1500);
+    FakeServer srv;
+    QVERIFY(srv.listenOn(port));
+
+    const bool got = QTest::qWaitFor([&]() { return srv.data.contains(text.toLatin1()); }, 10000);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QVERIFY2(got, "The writer did not connect to a server that started later");
+}
+
+#ifndef Q_OS_WIN
+void TestRegressionCoverage::test_failedTlsAttemptsAreCountedOnce()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("TLS is not available");
+
+    FakeServer srv(FakeServer::CloseAtOnce);
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.reconnectionSecs = 1;
+
+    QThread thread;
+    ProbeWriter *writer = new ProbeWriter("127.0.0.1", srv.port(), wc);
+    writer->moveToThread(&thread);
+    thread.start();
+    writer->run();
+
+    QTest::qWait(4500);
+    const int accepted = srv.accepted;
+    const QStringList texts = writer->queuedTexts();
+    int failures = 0, disconnections = 0;
+    for (const QString &s : texts) {
+        if (s.contains("Connection fail to server"))
+            ++failures;
+        if (s.contains("Disconnected from server"))
+            ++disconnections;
+    }
+
+    QMetaObject::invokeMethod(writer, [writer]() { delete writer; }, Qt::BlockingQueuedConnection);
+    thread.quit();
+    QVERIFY(thread.wait(15000));
+
+    QVERIFY2(accepted >= 2, qPrintable(QString("only %1 connections").arg(accepted)));
+    QVERIFY2(failures >= 2, qPrintable(QString("%1 'Connection fail' messages: %2").arg(failures).arg(texts.join(" | "))));
+    QVERIFY2(disconnections == 0, qPrintable(QString("%1 'Disconnected from server' messages for attempts that never succeeded").arg(disconnections)));
+}
+#endif
+
+void TestRegressionCoverage::test_tcpWriterReconnectsAfterServerClosed()
+{
+    FakeServer srv(FakeServer::CloseAfterText);
+    const QString text1 = "T8_first_" + uniqueName("x");
+    const QString text2 = "T8_second_" + uniqueName("x");
+    srv.closeText = text1.toLatin1();
+    QVERIFY(srv.listenOn());
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.reconnectionSecs = 1;
+    wc.writerFlushSecs = 1;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_t8"), 1);
+    Logger *logger = ul->createNetworkLogger("T8Logger", "127.0.0.1", srv.port(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text1));
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text1.toLatin1()); }, 5000), "First message not received");
+    QTest::qWait(300); // the client notices the close
+
+    logger->log(UNQL::LOG_INFO, "%s", qPrintable(text2));
+    const bool got = QTest::qWaitFor([&]() { return srv.data.contains(text2.toLatin1()); }, 8000);
+    const int accepted = srv.accepted;
+
+    delete logger;
+    ul->purgeUnusedWriters();
+
+    QVERIFY2(got, "Second message not received after the server closed the connection");
+    QVERIFY2(accepted >= 2, "No second connection");
+}
 #endif
 
 #ifdef ENABLE_UNQL_DBLOG

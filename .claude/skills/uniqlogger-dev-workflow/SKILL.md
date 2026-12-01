@@ -84,12 +84,24 @@ from two threads, and which `config.pri` switches the test needs.
   `Logger` has its own mutexes for the writer list and the buffers. A `LogWriter` has one `mutex` for its message
   list; `appendMessage` takes it from any thread, and the writer thread takes it when it writes.
 - `flush()` of a logger or `flushAllWriters()` runs `writeToDevice()` in the calling thread, not in the pool
-  thread. `UniqLogger::muxDeviceCounter` is held while writers are flushed or deactivated, so the lock order is
-  `muxDeviceCounter` first, then the writer's `mutex`. Do not take them in the other order.
+  thread, except `RemoteWriter::flush()`: it runs `writeToDevice()` on the writer's thread through a
+  `Qt::BlockingQueuedConnection` (sockets belong to that thread), so the caller waits for whatever that pool thread
+  is doing. Never block the writer thread (no `waitFor*`): connections are started without waiting and finished by
+  the socket signals. One bounded exception: `RemoteWriter::finalFlush()` (destructor) waits at most 2 s for a
+  connection attempt in progress when messages are queued, so they are not lost; the other writers of that pool
+  thread wait meanwhile. `UniqLogger::muxDeviceCounter` is held while writers are flushed or deactivated, so the lock
+  order is `muxDeviceCounter` first, then the writer's `mutex`. Do not take them in the other order.
+- A virtual call in a base destructor runs the base version: a writer subclass that formats messages
+  (`RSyslogWriter::getMessage`) writes its last messages in its own destructor (`RemoteWriter::finalFlush`).
 - `pauseLogging` sets a plain `bool` with no lock (as the code is today).
 - The tests are built with `QTEST_MAIN`, `QTEST_GUILESS_MAIN` or `QTEST_APPLESS_MAIN`; whether the library needs a
   `QCoreApplication` in the consumer is not verified.
 - A threading change plans a ThreadSanitizer run (skill `cpp-diagnostics`).
+- `FileWriter::writeToDevice()` (write, then rotate) runs on the writer thread and on every thread that flushes: it
+  holds `m_writeMutex` for the whole call, so one rotation runs at a time. Lock order: `muxDeviceCounter` or the
+  logger's `muxDevices`, then `m_writeMutex`, then the writer's `mutex`. The rotation code runs without the writer's
+  `mutex` and takes it itself (`appendMessage`, `changeOutputFile`); `mutex` is not recursive, so never call those
+  while holding it.
 
 ## 9. Generated and ignored files
 - Git-ignored: `lib/config.pri`, `lib/depspath.pri`, `lib/src/ext`, `lib/debug`, `lib/release`, `Makefile*`, `build-*`,

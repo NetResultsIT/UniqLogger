@@ -13,6 +13,17 @@ Network writers are clients over TCP connections (with optional TLS encryption)
 Console writers can have different colors (currently not on windows)
 File writers have the ability to use log-rotation (time and/or size based) and file compression (both zip and gzip)
 
+### Rotated and compressed files
+- A rotated file is compressed into `<name>.gz` or `<name>.zip`; a zip archive holds one file, named like the rotated
+  log file when it was compressed.
+- With `StrictRotation` the archives are renamed at every rotation (`log-1.txt.zip` becomes `log-2.txt.zip`) and are not
+  rewritten: the file inside a zip archive keeps the name it had when it was compressed (`log-2.txt.zip` contains
+  `log-1.txt`). gzip archives store no name, so `gunzip log-2.txt.gz` gives `log-2.txt`.
+- If a compression fails, the rotated file stays uncompressed and keeps its place in the rotation; the failure is
+  reported in the log file.
+- At start, files of an earlier run with time rotation (also compressed ones) are removed when they are older than the
+  rotation period.
+
 Loggers have different levels of logging and you can be set so that a minimum level has to be achieved
 before the actual message gets dispatched to the writers.
 
@@ -33,9 +44,9 @@ created afterwards, or call `printTag(true)` directly on a `Logger` to control t
 
 Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed centrally by each `UniqLogger` instance and shared across loggers targeting the same destination.
 
-- **Dormant State**: When all loggers referencing a writer are destroyed or detached, the writer transitions to a dormant state. The writer synchronously flushes and closes its underlying file or device handles and pauses background timers, while preserving its state (such as file rotation counters and previously rotated filenames). If a new logger is subsequently created for the same destination, the dormant writer is transparently reactivated.
+- **Dormant State**: When all loggers referencing a writer are destroyed or detached, the writer transitions to a dormant state. The writer synchronously flushes and closes its underlying file or device handles (a network writer that is not connected yet keeps its messages and sends them when the connection is up) and pauses background timers, while preserving its state (such as file rotation counters and previously rotated filenames). If a new logger is subsequently created for the same destination, the dormant writer is transparently reactivated.
 - **Resource Reclamation (`purgeUnusedWriters`)**: If an application creates loggers with dynamic, non-reusable file paths and wants to reclaim memory from dormant writers, it can call `UniqLogger::purgeUnusedWriters()`. Active writers with attached loggers are untouched.
-- **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages.
+- **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages. A network writer does not wait for its connection to the server: messages queued before the connection is up are sent when it is.
 
 ### Text encoding
 
