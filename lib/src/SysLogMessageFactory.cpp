@@ -21,7 +21,7 @@ static QString
 headerField(const QString &value, int maxLength)
 {
     QString out;
-    const QList<uint> cps = value.toUcs4();
+    const auto cps = value.toUcs4(); // QVector<uint> in Qt 5, QList<uint> in Qt 6
     for (const uint cp : cps) {
         if (out.size() >= maxLength)
             break;
