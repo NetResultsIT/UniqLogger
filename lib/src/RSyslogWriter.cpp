@@ -18,6 +18,15 @@ RSyslogWriter::RSyslogWriter(const QString &i_id, quint8 i_facility, const QStri
 
 
 /*!
+  \brief writes the queued messages here, while getMessage() still formats them as syslog messages
+  */
+RSyslogWriter::~RSyslogWriter()
+{
+    finalFlush();
+}
+
+
+/*!
  * \brief RemoteWriter::getMessage composes and returns the next message string to be printed by this writer
  * This is an internal method that is supposed to be called within the mutex.lock()
  * \return the composed message string

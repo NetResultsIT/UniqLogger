@@ -24,16 +24,28 @@ protected:
     QUdpSocket *m_pUdpSocket;
     QSslSocket *m_pSslSocket;
     QTimer *m_pReconnectionTimer;
+    QTimer *m_pConnectTimeoutTimer;
     QString m_serverAddress;
     quint16 m_serverPort;
 
+    /*! Connection state, accessed only on the writer's thread (the writer's destructor included) */
+    enum ConnectionState { Idle, Connecting, Connected };
+    ConnectionState m_connState;
+    QAbstractSocket *m_pAttemptSocket; // the socket the current attempt (or connection) was started on
+    bool m_finalFlushDone;
+
 protected:
     virtual QString getMessage();
+
+    void failConnectionAttempt();
+    void finalFlush();
 
 protected slots:
     void writeToDevice();
     void onConnectionToServer();
     void onDisconnectionFromServer();
+    void onSocketError();
+    void onConnectTimeout();
 
     int connectToServer(); // <-- BEWARE, this is also called via invokeMethod, do NOT change its name
 

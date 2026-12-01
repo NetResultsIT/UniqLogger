@@ -44,9 +44,9 @@ created afterwards, or call `printTag(true)` directly on a `Logger` to control t
 
 Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed centrally by each `UniqLogger` instance and shared across loggers targeting the same destination.
 
-- **Dormant State**: When all loggers referencing a writer are destroyed or detached, the writer transitions to a dormant state. The writer synchronously flushes and closes its underlying file or device handles and pauses background timers, while preserving its state (such as file rotation counters and previously rotated filenames). If a new logger is subsequently created for the same destination, the dormant writer is transparently reactivated.
+- **Dormant State**: When all loggers referencing a writer are destroyed or detached, the writer transitions to a dormant state. The writer synchronously flushes and closes its underlying file or device handles (a network writer that is not connected yet keeps its messages and sends them when the connection is up) and pauses background timers, while preserving its state (such as file rotation counters and previously rotated filenames). If a new logger is subsequently created for the same destination, the dormant writer is transparently reactivated.
 - **Resource Reclamation (`purgeUnusedWriters`)**: If an application creates loggers with dynamic, non-reusable file paths and wants to reclaim memory from dormant writers, it can call `UniqLogger::purgeUnusedWriters()`. Active writers with attached loggers are untouched.
-- **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages.
+- **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages. A network writer does not wait for its connection to the server: messages queued before the connection is up are sent when it is.
 
 Refer to lib/00-Compile file for compilation instructions
 
