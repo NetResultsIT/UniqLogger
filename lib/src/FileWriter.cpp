@@ -908,7 +908,8 @@ FileWriter::compressIfNeeded( const QString& i_fileToBeCompressed )
                 }
             }
         }
-        for (const LogMessage &lm : std::as_const(failures))
+        const QList<LogMessage> &constFailures = failures; // const: no detach (std::as_const needs C++17, not set for Qt 5)
+        for (const LogMessage &lm : constFailures)
             appendMessage(lm);
         return compressedfileName;
     }
