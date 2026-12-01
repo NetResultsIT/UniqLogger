@@ -458,7 +458,8 @@ int FileWriter::rotationSecondsForTimePolicy(UNQL::FileRotationTimePolicyType ti
  * So we look for those files (comparing against current configuration) and see if enough time has passed to remove
  * them
  * Leftovers compressed by a previous run are found as well (gzip keeps the name, zip replaces the ':' of the time with '_'
- * on Linux and macOS). The base name and the extension of the logfile are matched literally.
+ * on Linux and macOS). The whole file name must match: the base name and the extension of the logfile literally, then
+ * nothing but the extension of a compressed file.
  * \todo this removes just old files, we do not take into account the possible numbering index i.e. log-DATE-N.txt
  */
 void FileWriter::removeLeftoversFromPreviousRun()
@@ -480,13 +481,15 @@ void FileWriter::removeLeftoversFromPreviousRun()
     //we try to match the default pattern for the logfiles that is different on windows and linux since we cannot use ":" on windows
     //Note: if the user has changed the default pattern this will not work (see
 #ifdef WIN32
-    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}_\\d{2}_\\d{2})(-\\d+){0,1}\\.";
+    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}_\\d{2}_\\d{2})(-\\d+){0,1}";
 #else
     //zip archives have the ':' of the time replaced by '_' in their names (see NrFileCompressor::getCompressedFilename)
-    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}[:_]\\d{2}[:_]\\d{2})(-\\d+){0,1}\\.";
+    QString re_string = "-(\\d{4}-\\d{2}-\\d{2}T\\d{2}[:_]\\d{2}[:_]\\d{2})(-\\d+){0,1}";
 #endif
-    //the base name and the extension are literal text, not part of the expression
-    QRegularExpression re(QRegularExpression::escape(m_LogfileInfo.basename) + re_string + QRegularExpression::escape(m_LogfileInfo.extension));
+    //the whole name must match (another base name that ends with ours is not a leftover of this writer); the base name
+    //and the extension are literal text, not part of the expression; a log file without extension has none
+    QString ext_string = m_LogfileInfo.extension.isEmpty() ? QString() : "\\." + QRegularExpression::escape(m_LogfileInfo.extension);
+    QRegularExpression re("^" + QRegularExpression::escape(m_LogfileInfo.basename) + re_string + ext_string + "(\\.gz|\\.zip)?$");
     //qDebug() << "RE string: " << re_string << re.pattern();
     //qDebug() << "RE isvalid: " << re.isValid();
     QString remove_msg = "Removing leftover logfile %1 since %2 secs passed and timerotation policy is %3 meaning we should rotate every %4 seconds.";

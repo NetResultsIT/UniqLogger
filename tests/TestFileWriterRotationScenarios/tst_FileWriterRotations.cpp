@@ -329,6 +329,78 @@ FileWriterRotations::testRemoveLeftoversBasenameWithRegexCharacters()
 }
 
 
+void
+FileWriterRotations::testRemoveLeftoversOnlyOfThisBaseName()
+{
+    //the whole file name must match: another base name that ends with ours, or a file with more after the extension,
+    //belongs to someone else and must stay
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+    const QString suffix = dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX);
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldFile = "log" + suffix + ".txt";
+    QString oldGzip = getCompressedFilename("log" + suffix + "-1.txt", 1);
+    QStringList others;
+    others << "mylog" + suffix + ".txt"                                //another base name ending with ours
+           << getCompressedFilename("mylog" + suffix + ".txt", 1)
+           << getCompressedFilename("mylog" + suffix + ".txt", 2)
+           << "log" + suffix + ".txt.bak"                              //more after the extension
+           << "log" + suffix + ".txtx";
+    createFile(path + oldFile);
+    createFile(path + oldGzip);
+    for (const QString &f : others)
+        createFile(path + f);
+    m_filenames << others;
+
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "log.txt");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldFile), "leftover not removed");
+    QVERIFY2(!QFile::exists(path + oldGzip), "compressed numbered leftover not removed");
+    for (const QString &f : others)
+        QVERIFY2(QFile::exists(path + f), qPrintable("a file that is not a leftover of this writer was removed: " + f));
+}
+
+
+void
+FileWriterRotations::testRemoveLeftoversWithoutExtension()
+{
+    //a log file without extension: its leftovers have no extension either (or only the one of the compression)
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime dt = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T01:57:32", Qt::ISODate));
+    QVERIFY(dt.isValid());
+    const QString suffix = dt.toString(DEF_UNQL_TIME_ROTATION_SUFFIX);
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    QString oldFile = "noext" + suffix;
+    QString oldGzip = getCompressedFilename("noext" + dt.addSecs(3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX), 1);
+    QString otherFile = "noext" + suffix + ".txt";   //a file with an extension is not ours
+    createFile(path + oldFile);
+    createFile(path + oldGzip);
+    createFile(path + otherFile);
+    m_filenames << otherFile;
+
+    setTestingCurrentDateTime(dt.addSecs(3 * 3600));
+    setOutputFile(path + "noext");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(!QFile::exists(path + oldFile), "leftover without extension not removed");
+    QVERIFY2(!QFile::exists(path + oldGzip), "compressed leftover without extension not removed");
+    QVERIFY2(QFile::exists(path + otherFile), "a file with an extension was removed");
+}
+
+
 /*!
  * Compression is made to fail by a directory that has the name of the archive. After the failures the
  * uncompressed files must stay part of the rotation: none lost, none left behind beyond maxFileNum, no abort.

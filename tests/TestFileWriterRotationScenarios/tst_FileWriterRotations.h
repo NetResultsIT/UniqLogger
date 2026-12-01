@@ -34,6 +34,8 @@ private slots: //switch to public to ignore some
     void testRemoveLeftovers();
     void testRemoveLeftoversCompressedZipAndGzip();
     void testRemoveLeftoversBasenameWithRegexCharacters();
+    void testRemoveLeftoversOnlyOfThisBaseName();
+    void testRemoveLeftoversWithoutExtension();
 
     //a failed compression must not lose or leak files (the archive name is taken by a directory)
     void testCompressionFailureStrictGzip();
