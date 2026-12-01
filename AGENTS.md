@@ -39,7 +39,8 @@ The core rules below refer to these facts.
 - Architecture document: missing (the threading model is in skill `uniqlogger-dev-workflow`); design notes: code
   comments, or `README.md` when users need them.
 - Naming rules: skill `qt-naming`, integers relaxed; check: none.
-- Tests: `lib/ut` and `tests` (skill `uniqlogger-run-tests`); coverage: not measured.
+- Tests: `lib/ut` and `tests` (skill `uniqlogger-run-tests`); `scripts/test_flog2dblog.py` for the log conversion
+  script (`python3 scripts/test_flog2dblog.py`); coverage: not measured.
 - Documents updated with the code: the Doxygen comments, `README.md`, and `PROJECT_NUMBER` in `lib/Doxyfile` when the
   version changes.
 
@@ -53,7 +54,8 @@ The core rules below refer to these facts.
 - Do not edit `lib/config.pri`, `lib/depspath.pri` or `lib/src/ext`: they are local and git-ignored.
 - Public methods carry a Doxygen comment (with `\version` for new API).
 - Source files start with the Kalliope S.r.l. copyright header; new files copy it.
-- Python in `lib/create_pkg.py` and `scripts/flog2dblog.py` is Python 2 style (not verified to run on Python 3).
+- `scripts/flog2dblog.py` needs Python 3.8 or newer. `lib/create_pkg.py` is Python 2 style (not verified to run on
+  Python 3).
 
 ## Skills
 | Skill | Use it when |
