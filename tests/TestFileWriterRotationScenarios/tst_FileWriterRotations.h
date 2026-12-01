@@ -37,6 +37,9 @@ private slots: //switch to public to ignore some
     void testRemoveLeftoversOnlyOfThisBaseName();
     void testRemoveLeftoversWithoutExtension();
 
+    //Logger::flush() writes on the calling thread: concurrent writes must rotate once
+    void testConcurrentWritesRotateOnce();
+
     //a failed compression must not lose or leak files (the archive name is taken by a directory)
     void testCompressionFailureStrictGzip();
     void testCompressionFailureStrictZip();

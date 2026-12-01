@@ -1,5 +1,9 @@
 #include "tst_FileWriterRotations.h"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include <FileWriter.h>
 
 //needed for compression name function
@@ -398,6 +402,81 @@ FileWriterRotations::testRemoveLeftoversWithoutExtension()
     QVERIFY2(!QFile::exists(path + oldFile), "leftover without extension not removed");
     QVERIFY2(!QFile::exists(path + oldGzip), "compressed leftover without extension not removed");
     QVERIFY2(QFile::exists(path + otherFile), "a file with an extension was removed");
+}
+
+
+void
+FileWriterRotations::testConcurrentWritesRotateOnce()
+{
+    //Logger::flush() runs writeToDevice() on the calling thread, so threads that flush write and rotate at the same time.
+    //Each rotation must happen once: no file renamed or compressed twice, no line lost.
+    const int nthreads = 8;
+    const int linesPerThread = 3000;
+    m_Config.maxFileNum = 30; //no file is removed by the rotation
+    m_Config.maxFileSize = 1;
+    m_Config.rotationPolicy = UNQL::StrictRotation;
+    m_Config.timeRotationPolicy = UNQL::NoTimeRotation;
+    m_Config.compressionAlgo = 1;
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    setOutputFile(path + "race.txt");
+#ifdef WIN32
+    const qint64 terminator = 2;
+#else
+    const qint64 terminator = 1;
+#endif
+
+    std::atomic<bool> go(false);
+    std::atomic<qint64> loggedBytes(0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < nthreads; ++t) {
+        threads.emplace_back([this, &go, &loggedBytes, t, terminator]() {
+            while (!go.load())
+                std::this_thread::yield();
+            for (int i = 0; i < linesPerThread; ++i) {
+                LogMessage lm("race", UNQL::LOG_INFO, QString("thread %1 line %2 ").arg(t).arg(i) + QString(400, QChar('a' + (i % 26))),
+                              LogMessage::getCurrentTstampString());
+                loggedBytes += lm.message().toLatin1().size() + terminator;
+                appendMessage(lm);
+                writeToDevice(); //what Logger::flush() does
+            }
+        });
+    }
+    go = true;
+    for (std::thread &t : threads)
+        t.join();
+    writeToDevice();
+    QString current = getCurrentLogFilename();
+    stopLogging();
+
+    //strict rotation: race.txt and race-1.txt.gz .. race-N.txt.gz, no uncompressed rotated file
+    QStringList files = QDir(path).entryList(QDir::Files, QDir::Name);
+    QVERIFY2(QFile::exists(current), qPrintable("the current log file is missing: " + current));
+    QStringList archives = files.filter(QRegularExpression("\\.gz$"));
+    QVERIFY2(archives.size() >= 10, qPrintable("too few rotations: " + files.join(", ")));
+    QVERIFY2(files.size() == archives.size() + 1, qPrintable("unexpected files: " + files.join(", ")));
+    for (int i = 1; i <= archives.size(); ++i)
+        QVERIFY2(files.contains(QString("race-%1.txt.gz").arg(i)), qPrintable(QString("race-%1.txt.gz missing: ").arg(i) + files.join(", ")));
+
+    //every logged line is somewhere: the sizes in the gzip footers (ISIZE) plus the current file hold at least the bytes
+    //logged (the writer adds its own messages)
+    qint64 storedBytes = QFileInfo(current).size();
+    for (const QString &a : archives) {
+        QFile f(path + a);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(f.seek(f.size() - 4));
+        const QByteArray isize = f.read(4);
+        QCOMPARE(isize.size(), 4);
+        storedBytes += quint32(quint8(isize[0])) | quint32(quint8(isize[1])) << 8 | quint32(quint8(isize[2])) << 16 | quint32(quint8(isize[3])) << 24;
+    }
+    QVERIFY2(storedBytes >= loggedBytes.load(), qPrintable(QString("lines lost: %1 bytes logged, %2 stored").arg(loggedBytes.load()).arg(storedBytes)));
+
+    //the writer reports nothing wrong (its messages go to the current file)
+    QFile f(current);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QString content = QString::fromLatin1(f.readAll());
+    for (const QString &bad : {QString("Error compressing"), QString("Error removing"), QString("Cannot "), QString("Could not")})
+        QVERIFY2(!content.contains(bad), qPrintable("the writer reported: " + bad));
 }
 
 

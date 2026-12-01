@@ -90,6 +90,11 @@ from two threads, and which `config.pri` switches the test needs.
 - The tests are built with `QTEST_MAIN`, `QTEST_GUILESS_MAIN` or `QTEST_APPLESS_MAIN`; whether the library needs a
   `QCoreApplication` in the consumer is not verified.
 - A threading change plans a ThreadSanitizer run (skill `cpp-diagnostics`).
+- `FileWriter::writeToDevice()` (write, then rotate) runs on the writer thread and on every thread that flushes: it
+  holds `m_writeMutex` for the whole call, so one rotation runs at a time. Lock order: `muxDeviceCounter` or the
+  logger's `muxDevices`, then `m_writeMutex`, then the writer's `mutex`. The rotation code runs without the writer's
+  `mutex` and takes it itself (`appendMessage`, `changeOutputFile`); `mutex` is not recursive, so never call those
+  while holding it.
 
 ## 9. Generated and ignored files
 - Git-ignored: `lib/config.pri`, `lib/depspath.pri`, `lib/src/ext`, `lib/debug`, `lib/release`, `Makefile*`, `build-*`,

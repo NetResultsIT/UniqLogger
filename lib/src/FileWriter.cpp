@@ -370,11 +370,14 @@ FileWriter::setOutputFile(const QString& i_Filename)
  
 
 /*!
-  \brief writes the messages in the queue on the current log file
+  \brief writes the messages in the queue on the current log file, then rotates the files if needed
+  \note it runs on the writer thread (timer) and on every thread that calls flush(): one call at a time, so that a rotation
+  is done once and no thread writes while another renames or compresses the files
   */
 void
 FileWriter::writeToDevice()
 {
+    QMutexLocker writeLock(&m_writeMutex);
     ULDBG << "Writing to file " << m_LogFile.fileName();
 
     mutex.lock();
