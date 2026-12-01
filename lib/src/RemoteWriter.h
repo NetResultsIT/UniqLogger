@@ -30,6 +30,7 @@ protected:
 
 protected:
     virtual QString getMessage();
+    virtual QByteArray frameMessage(const QString &msg) const;
 
 protected slots:
     void writeToDevice();

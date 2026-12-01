@@ -76,6 +76,15 @@ RemoteWriter::getMessage()
 }
 
 /*!
+  \brief the bytes sent for one message: UTF-8 followed by CRLF (the syslog writer overrides it)
+  */
+QByteArray
+RemoteWriter::frameMessage(const QString &msg) const
+{
+    return msg.toUtf8() + "\r\n";
+}
+
+/*!
   \brief writes the messages in the queue on the socket if logger is not paused
   */
 void
@@ -89,7 +98,7 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            int wb = m_pUdpSocket->writeDatagram(s.toUtf8()  +"\r\n", QHostAddress(m_serverAddress), m_serverPort);
+            int wb = m_pUdpSocket->writeDatagram(frameMessage(s), QHostAddress(m_serverAddress), m_serverPort);
         }
     } else if (m_Config.netProtocol == UNQL::TLS &&
                m_pSslSocket->state() == QAbstractSocket::ConnectedState &&
@@ -97,13 +106,13 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pSslSocket->write(s.toUtf8() + "\r\n");
+            m_pSslSocket->write(frameMessage(s));
         }
     } else if (m_pTcpSocket->state() == QAbstractSocket::ConnectedState) {
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pTcpSocket->write(s.toUtf8() + "\r\n");
+            m_pTcpSocket->write(frameMessage(s));
         }
     }
 

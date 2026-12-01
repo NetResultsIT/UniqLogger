@@ -1,5 +1,7 @@
 #include "SysLogMessageFactory.h"
 
+#include <QTimeZone>
+
 SysLogMessageFactory::SysLogMessageFactory(QObject *parent)
     : QObject(parent)
     , m_facility(0)
@@ -13,11 +15,27 @@ SysLogMessageFactory::SysLogMessageFactory(QObject *parent)
 }
 
 
+// RFC 5424 6: a header field is printable US-ASCII (33..126) without spaces, has a maximum length and is "-" when
+// empty. Each code point (not each UTF-16 unit) outside the range becomes '_'.
+static QString
+headerField(const QString &value, int maxLength)
+{
+    QString out;
+    const QList<uint> cps = value.toUcs4();
+    for (const uint cp : cps) {
+        if (out.size() >= maxLength)
+            break;
+        out.append((cp >= 33 && cp <= 126) ? QChar(ushort(cp)) : QChar('_'));
+    }
+    return out.isEmpty() ? QString("-") : out;
+}
+
+
 QString
 SysLogMessageFactory::calculatePriority()
 {
     QString p = "<";
-    quint8 pval = (m_facility * 8) + m_severity;
+    const int pval = int(m_facility) * 8 + int(m_severity);
     p.append(QString::number(pval));
     p.append(">");
     return p;
@@ -31,14 +49,27 @@ SysLogMessageFactory::generateHeader()
     const QString VERSION = "1";
     const QString SP = " ";
 
-    QString ts;
+    // RFC 5424 6.2.3: the TIMESTAMP has the UTC offset ("Z" or "+hh:mm"); "-" when there is no valid time
+    QString ts = "-";
+    if (m_timestamp.isValid()) {
 #if QT_VERSION < QT_VERSION_CHECK(5, 8, 0)
-    ts = m_timestamp.toString("yyyy-MM-ddTHH:mm:ss.zzz");
+        ts = m_timestamp.toString("yyyy-MM-ddTHH:mm:ss.zzz");
 #else
-    ts = m_timestamp.toString(Qt::ISODateWithMs);
+        QDateTime t = m_timestamp;
+        if (t.timeSpec() == Qt::LocalTime) {
+            // a local time prints without offset: make the offset of that moment part of the value
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+            t = t.toTimeZone(QTimeZone::fromSecondsAheadOfUtc(t.offsetFromUtc()));
+#else
+            t = t.toOffsetFromUtc(t.offsetFromUtc());
 #endif
+        }
+        ts = t.toString(m_timestampHasFraction ? Qt::ISODateWithMs : Qt::ISODate);
+#endif
+    }
 
-    h += calculatePriority() + VERSION + SP + ts + SP + m_hostname + SP + m_appname + SP + m_pid + SP + m_mid;
+    h += calculatePriority() + VERSION + SP + ts + SP + headerField(m_hostname, 255) + SP
+            + headerField(m_appname, 48) + SP + headerField(m_pid, 128) + SP + headerField(m_mid, 32);
     return h;
 }
 

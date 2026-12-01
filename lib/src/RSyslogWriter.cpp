@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QHostInfo>
+#include <QRegularExpression>
 
 RSyslogWriter::RSyslogWriter(const QString &i_id, quint8 i_facility, const QString &aServerAddress, quint16 aServerPort, const WriterConfig &wconf)
     : RemoteWriter(aServerAddress, aServerPort, wconf)
@@ -22,6 +23,18 @@ RSyslogWriter::RSyslogWriter(const QString &i_id, quint8 i_facility, const QStri
  * This is an internal method that is supposed to be called within the mutex.lock()
  * \return the composed message string
  */
+QByteArray
+RSyslogWriter::frameMessage(const QString &msg) const
+{
+    const QByteArray bytes = msg.toUtf8();
+    // UDP: one message per datagram, no trailer (RFC 5426 3.1). TCP and TLS: octet counting, "<length> SP <message>"
+    // (RFC 5425 4.3, RFC 6587 3.4.1), the length being the number of bytes of the message.
+    if (m_Config.netProtocol == UNQL::UDP)
+        return bytes;
+    return QByteArray::number(bytes.size()) + ' ' + bytes;
+}
+
+
 QString
 RSyslogWriter::getMessage()
 {
@@ -30,7 +43,18 @@ RSyslogWriter::getMessage()
     LogMessage lm = m_logMessageList.takeFirst();
 
     m_SyslogMessageFactory.m_severity = convertUnqlLogLevelToSyslog(lm.level());
-    m_SyslogMessageFactory.m_timestamp = QDateTime::fromString(lm.initTstamp(), Qt::ISODateWithMs);
+    // The message carries its time as text in the format of the logger: when it is the default one (ISO 8601) the
+    // message keeps the time of the event, otherwise the time of sending is used (late by up to writerFlushSecs);
+    // RFC 5424 6.2.3 allows the NILVALUE only when the time cannot be obtained.
+    const QDateTime parsed = QDateTime::fromString(lm.initTstamp(), Qt::ISODateWithMs);
+    if (parsed.isValid()) {
+        m_SyslogMessageFactory.m_timestamp = parsed;
+        static const QRegularExpression fractionRe("\\d\\d:\\d\\d:\\d\\d[.,]\\d");
+        m_SyslogMessageFactory.m_timestampHasFraction = fractionRe.match(lm.initTstamp()).hasMatch();
+    } else {
+        m_SyslogMessageFactory.m_timestamp = QDateTime::currentDateTime();
+        m_SyslogMessageFactory.m_timestampHasFraction = true;
+    }
     m_SyslogMessageFactory.m_msgBody = lm.message();
 
     QString msg = m_SyslogMessageFactory.generateMessage();

@@ -48,6 +48,19 @@ Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QSt
 - The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems, the ANSI code page on Windows.
 - The database writer stores text as before.
 
+### Syslog
+
+The syslog writer (`createRSyslogLogger`, `getRSyslogWriter`) sends RFC 5424 messages since 1.4.0.
+
+- Over UDP each datagram holds one message, without a trailing CR LF (RFC 5426). Over TCP and TLS each message is
+  preceded by its length in bytes and a space (octet counting, RFC 6587 and RFC 5425); before, messages ended with CR LF.
+- The TIMESTAMP carries the UTC offset. It is the time of the message when the logger uses its default time stamp
+  format; when a custom format is set with `setTimeStampFormat()`, it is the time of sending.
+- HOSTNAME, APP-NAME, PROCID and MSGID contain only printable US-ASCII: spaces and other characters become `_`, and
+  the fields are cut to the lengths of the RFC (255, 48, 128, 32). An empty field is sent as `-`.
+- The facility must be 0-23. Another value is reported with `UnqlErrorImpossibleToCreateWriter` in `ok`; the writer
+  uses facility 1 (user-level messages) and sends a warning message.
+
 Refer to lib/00-Compile file for compilation instructions
 
 In the example folder there is a sample app project that can be compiled to show the library features

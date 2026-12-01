@@ -16,6 +16,7 @@ public:
     quint8 m_facility;
     quint8 m_severity;
     QDateTime m_timestamp;
+    bool m_timestampHasFraction = true;
     QString m_hostname;
     QString m_appname;
     QString m_pid;

@@ -13,6 +13,11 @@ private slots:
     void test_case2();
     void test_utf8BodyStartsWithBom();
     void test_asciiBodyHasNoBom();
+    void test_localTimestampHasOffset();
+    void test_timestampWithoutFraction();
+    void test_invalidTimestampIsNil();
+    void test_headerFieldsAreSanitized();
+    void test_priorityRange();
 };
 
 #endif // TESTSYSLOGMESSAGE_H

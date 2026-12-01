@@ -419,6 +419,15 @@ UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, 
   \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
   \note With UNQL::TLS the server certificate is checked against the host name given in i_ha (since 1.4.0; before,
         against the IP address it resolves to).
+  \note The messages follow RFC 5424 (since 1.4.0): with UNQL::UDP each datagram holds one message, without a trailer
+        (RFC 5426); with UNQL::TCP and UNQL::TLS each message is preceded by its length in bytes and a space (octet
+        counting, RFC 6587 and RFC 5425; before, messages ended with CR LF). The TIMESTAMP has the UTC offset: it is the
+        time of the message when the logger uses its default time stamp format, the time of sending when a custom
+        format is set. HOSTNAME, APP-NAME, PROCID and MSGID are limited to printable US-ASCII, spaces and other
+        characters become '_', and they are cut to the lengths of the RFC. A MSG with non-ASCII characters starts with
+        the UTF-8 BOM.
+  \note A facility outside 0-23 makes the function report UNQL::UnqlErrorImpossibleToCreateWriter in ok (since 1.4.0):
+        the logger is created and the writer uses facility 1 (user-level messages).
   \return a pointer to the logger class created
   */
 Logger*
@@ -426,7 +435,7 @@ UniqLogger::createRSyslogLogger(const QString & i_logname, const QString &i_id, 
 {
     Logger *l = createLogger(i_logname);
     LogWriter &rw = getRSyslogWriter(i_id, i_facility, i_ha, i_port, i_wconf, ok);
-    if (ok != UNQL::UnqlErrorNoError) {
+    if (ok == UNQL::UnqlErrorWriterConfigIncompatible) {
         //FIXME - handle all the possible other errors
         WriterConfig wc2 = rw.getWriterConfig();
         QString msg = QString("Logger %3 tried to open this writer with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname);
@@ -652,12 +661,23 @@ LogWriter &UniqLogger::getNetworkWriter(const QString & i_ha, int i_port, const 
   \param i_port the server port where this logger will try to connect to write messages
   \param wc the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
+  \note The messages follow RFC 5424 (since 1.4.0): see createRSyslogLogger() for the framing, the TIMESTAMP and the
+        header fields.
+  \note A facility outside 0-23 sets ok to UNQL::UnqlErrorImpossibleToCreateWriter (since 1.4.0): the writer is
+        returned anyway, it uses facility 1 (user-level messages) and sends a warning message about it.
   \return a reference to the logwriter class created
   */
 LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, const QString & i_ha, int i_port, const WriterConfig &wc, int &ok)
 {
     RSyslogWriter *rw = nullptr;
     LogWriter *lw = nullptr;
+
+    // RFC 5424 6.2.1: the facility is 0-23
+    const bool badFacility = i_facility > 23;
+    const quint8 facility = badFacility ? quint8(1) : i_facility;
+    const LogMessage facilityWarning(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING,
+            QString("Syslog facility %1 is outside the range 0-23 of RFC 5424: using 1 (user-level messages)").arg(i_facility),
+            LogMessage::getCurrentTstampString());
 
     QMutexLocker ml(&muxDeviceCounter);
     ok = UNQL::UnqlErrorNoError;
@@ -679,17 +699,26 @@ LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, 
                     ok = UNQL::UnqlErrorWriterConfigIncompatible;
                 }
             }
+            if (badFacility) {
+                if (ok != UNQL::UnqlErrorWriterConfigIncompatible)
+                    ok = UNQL::UnqlErrorImpossibleToCreateWriter;
+                rw->appendMessage(facilityWarning);
+            }
             return *rw;
         }
     }
 
-    rw = new RSyslogWriter(i_id, i_facility, i_ha, static_cast<quint16>(i_port), wc);
+    rw = new RSyslogWriter(i_id, facility, i_ha, static_cast<quint16>(i_port), wc);
     priv_registerWriter(rw);
     ml.unlock();
 
     m_pTPool->runObject(rw);
     rw->run();
 
+    if (badFacility) {
+        ok = UNQL::UnqlErrorImpossibleToCreateWriter;
+        rw->appendMessage(facilityWarning);
+    }
     return *rw;
 }
 #endif
