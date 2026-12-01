@@ -47,6 +47,17 @@ Run each program from its own folder in the build tree (the tests write their fi
   worktree that uses `depspath.pri` instead of `lib/src/ext`, add `"INCLUDEPATH+=<folder that holds ext>"` to its
   qmake call.
 
+- TLS tests (`TestRegressionCoverage`, Qt >= 6.4, an in-process `QSslServer` with the test-only certificates of the
+  test file):
+  - On macOS, Secure Transport imports a TLS server's key into the login keychain and asks the user to allow each
+    rebuilt binary (a dialog that "Always" does not silence). `initTestCase` sets `QT_SSL_USE_TEMPORARY_KEYCHAIN=1`;
+    a new test program or probe with a TLS server needs it too, before the first server starts.
+  - macOS accepts a self-signed server certificate only with `extendedKeyUsage=serverAuth` and, when its notBefore is
+    after 2019-07-01, a validity of at most 825 days: the test certificates are backdated to 2019.
+  - Never call `flush()` from the test thread while a TLS writer connects: it waits for the writer's thread, which is
+    blocked in `waitForEncrypted()` until the test thread lets the server finish the handshake (10 s deadlock).
+    Use `writerFlushSecs = 1` and wait with `QTest::qWaitFor`.
+
 ## 3. Reading results
 - Every program ends with `Totals: N passed, M failed, K skipped`. Report these lines, not "it passed".
 - A program that crashes or hangs prints no `Totals:` line: that is a failure, and a hang usually means a writer
