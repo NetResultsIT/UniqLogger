@@ -385,6 +385,8 @@ UniqLogger::createFileLogger(const QString & i_logname, const QString &i_filenam
   \param i_wconf the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
+  \note With UNQL::TLS the server certificate is checked against the host name given in i_ha (since 1.4.0; before,
+        against the IP address it resolves to).
   \return a pointer to the logger class created
   */
 Logger*
@@ -415,6 +417,8 @@ UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, 
   \param i_wconf the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \note Messages are written encoded as UTF-8 (since 1.4.0; Latin-1 before).
+  \note With UNQL::TLS the server certificate is checked against the host name given in i_ha (since 1.4.0; before,
+        against the IP address it resolves to).
   \return a pointer to the logger class created
   */
 Logger*

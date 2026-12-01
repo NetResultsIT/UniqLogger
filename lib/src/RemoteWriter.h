@@ -24,7 +24,8 @@ protected:
     QUdpSocket *m_pUdpSocket;
     QSslSocket *m_pSslSocket;
     QTimer *m_pReconnectionTimer;
-    QString m_serverAddress;
+    QString m_serverAddress;    // the IP address used to connect (resolved from the host name given)
+    QString m_serverHostName;   // the host name as given: the TLS certificate is checked against it
     quint16 m_serverPort;
 
 protected:

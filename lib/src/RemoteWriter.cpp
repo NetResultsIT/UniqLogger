@@ -15,6 +15,7 @@ RemoteWriter::RemoteWriter(const QString &aServerAddress, quint16 aServerPort, c
 {
     //ensure we're using an IP address instead of an alphanumeric one
     m_serverAddress = aServerAddress;
+    m_serverHostName = aServerAddress;
     if (QHostAddress(m_serverAddress).isNull()) {
         QHostInfo info = QHostInfo::fromName(m_serverAddress);
         if (!info.addresses().isEmpty()) {
@@ -123,7 +124,8 @@ RemoteWriter::connectToServer()
 
     bool b = false;
     if (m_Config.netProtocol == UNQL::TLS) {
-        m_pSslSocket->connectToHostEncrypted(m_serverAddress, m_serverPort);
+        // connect to the resolved address, but check the certificate against the host name given (RFC 5425 5.2)
+        m_pSslSocket->connectToHostEncrypted(m_serverAddress, m_serverPort, m_serverHostName);
         b = m_pSslSocket->waitForEncrypted(10000);
     }
     else {
