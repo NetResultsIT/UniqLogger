@@ -1,14 +1,20 @@
 # UniqLogger workspace rules
 
-UniqLogger is a Qt C++ logging library (LGPL-2.1, public on GitHub). It is built with qmake (`lib/uniqlogger.pro`),
-as a shared library on Linux, macOS and Windows, a static library on iOS and a shared library on Android. Mobile
-builds need Qt 6 (Android 6.8.4 or newer); the desktop code still has Qt 5 branches that are not verified on this
-branch. Other libraries link against it. Changes go to `master` of the public repository through pull requests.
+UniqLogger is a Qt C++ logging library (LGPL-2.1, public on GitHub). It is built with qmake (`lib/uniqlogger.pro`), as a
+shared library on Linux, macOS and Windows, a static library on iOS and a shared library on Android. Mobile builds need
+Qt 6 (Android 6.8.4 or newer). The desktop code must still build with Qt 5.12 and C++14: the pull request checks without
+"(Qt6)" in their name build the library with Qt 5.12.8 on Linux (Ubuntu 22.04), macOS and 32-bit Windows (MSVC 2017
+toolset), where `CONFIG += c++17` is not set (only for Qt 6) and the compilers are below C++17 on macOS and Windows. A
+Qt 6 only API (`QList` from `QString::toUcs4()`, a header that Qt 5.12 does not include) or a C++17 library feature
+(`std::as_const`) breaks them. Check the library with Qt 5.12.8: the Docker image `ubuntu:20.04` with `qtbase5-dev` has
+exactly that Qt and GCC 9 (C++14). Whether the checks build the tests is not known here. Other libraries link against
+it. Changes go to `master` of the public repository through pull requests.
 
 ## Project facts
 The core rules below refer to these facts.
-- Language level: C++17 with Qt 6 (`CONFIG += c++17` in `lib/uniqlogger.pro`); Android needs Qt 6.8.4 or newer
-  (checked there). Raising either is `gate.language-level`.
+- Language level: C++17 with Qt 6 (`CONFIG += c++17` in `lib/uniqlogger.pro`); C++14 and Qt 5.12 for the Qt 5 builds
+  of the pull request checks (see above); Android needs Qt 6.8.4 or newer (checked there). Raising any of them is
+  `gate.language-level`.
 - Public API (`gate.api`): the installed headers (`UniqLogger.h`, `Logger.h`, `LogWriter.h`, `LogMessage.h`,
   `unqlog_common.h`, `bufferofstrings.h`, `ConsoleColorScheme.h`, `WriterConfig.h`: `INCLUDE_HEADERS` of
   `lib/uniqlogger.pro` and `build_ios_xcframework.sh`) and every `ULOG_LIB_API` class. Other libraries cast their own
@@ -46,6 +52,9 @@ The core rules below refer to these facts.
 
 ## Conventions
 - This repository is public: no internal host names, URLs, credential paths or personal paths in any file.
+- Output encoding: files, network and syslog are written as UTF-8 (`toUtf8()`), the console in the local 8-bit
+  encoding (`toLocal8Bit()`); message text is never converted with `toLatin1()` or `qPrintable()`. Input `const char*`
+  is read as UTF-8.
 - The library does not print by itself: internal debug output uses `ULDBG` (compiled out unless
   `ENABLE_UNQL_DBG`), never a bare `qDebug()`. Failures of `create*Logger` and `get*Writer` are reported through the
   `int &ok` argument with a `UNQL::ErrorType` value.

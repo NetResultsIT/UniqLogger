@@ -48,6 +48,32 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
 - **Resource Reclamation (`purgeUnusedWriters`)**: If an application creates loggers with dynamic, non-reusable file paths and wants to reclaim memory from dormant writers, it can call `UniqLogger::purgeUnusedWriters()`. Active writers with attached loggers are untouched.
 - **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages. A network writer does not wait for its connection to the server: messages queued before the connection is up are sent when it is.
 
+### Text encoding
+
+Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QString` arguments use `qUtf8Printable()`, not `qPrintable()` or `toLatin1()`.
+
+- File, network and syslog output is UTF-8 since 1.4.0. Before, it was Latin-1, and characters outside Latin-1 were written as `?`.
+- ASCII output is unchanged. No BOM is written, except at the start of a syslog message body that contains
+  non-ASCII characters, as RFC 5424 requires.
+- A log file written by an older version and appended to by 1.4.0 contains both encodings.
+- The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems (with Qt 5: the encoding of the locale),
+  the ANSI code page on Windows, where characters missing from it become `?` or a similar letter (`Ω` becomes `O`).
+- The database writer stores text as before.
+
+### Syslog
+
+The syslog writer (`createRSyslogLogger`, `getRSyslogWriter`) sends RFC 5424 messages since 1.4.0.
+
+- Over UDP each datagram holds one message, without a trailing CR LF (RFC 5426). Over TCP and TLS each message is
+  preceded by its length in bytes and a space (octet counting, RFC 6587 and RFC 5425); before, messages ended with CR LF.
+- The TIMESTAMP carries the UTC offset. It is the time of the message when the logger uses its default time stamp
+  format; when a custom format is set with `setTimeStampFormat()`, it is the time of sending.
+- HOSTNAME, APP-NAME, PROCID and MSGID contain only printable US-ASCII: spaces and other characters become `_`, and
+  the fields are cut to the lengths of the RFC (255, 48, 128, 32). An empty field is sent as `-`.
+- The facility must be 0-23. Another value is reported with `UnqlErrorImpossibleToCreateWriter` in `ok`, but the
+  logger is created and works: a new writer uses facility 1 (user-level messages), an existing writer for the same server
+  keeps its facility; the writer sends a warning message.
+
 Refer to lib/00-Compile file for compilation instructions
 
 In the example folder there is a sample app project that can be compiled to show the library features

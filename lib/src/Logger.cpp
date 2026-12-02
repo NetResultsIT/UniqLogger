@@ -138,7 +138,7 @@ Logger::setSpacingString(const QString &spStr)
 void
 Logger::setModuleName(const QString &s)
 {
-    log(UNQL::LOG_INFO, "Changing logger name from %s to %s", m_moduleName.toLatin1().constData(), s.toLatin1().constData());
+    log(UNQL::LOG_INFO, "Changing logger name from %s to %s", m_moduleName.toUtf8().constData(), s.toUtf8().constData());
     m_moduleName = s;
 }
 

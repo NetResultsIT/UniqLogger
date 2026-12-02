@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSemaphore>
 #include <QString>
 #include <QThread>
@@ -21,10 +22,17 @@
 #include <WriterConfig.h>
 
 #ifdef ENABLE_UNQL_NETLOG
-#include <QElapsedTimer>
-#include <QMutexLocker>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslKey>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+#include <QSslServer>
+#endif
 #include <QSslSocket>
 #include <QTcpServer>
+#include <QHostInfo>
+#include <QElapsedTimer>
+#include <QMutexLocker>
 #include <QTcpSocket>
 #include <QUdpSocket>
 #include <RemoteWriter.h>
@@ -37,6 +45,246 @@
 #include <QSqlQuery>
 #include <DbWriter.h>
 #endif
+
+namespace {
+// "e-grave euro sign, two CJK characters, smiling face emoji" as UTF-8 bytes.
+// Literals are split after each escape run: C++ hex escapes are greedy.
+QByteArray sampleUtf8()
+{
+    return QByteArray("\xC3\xA8" " " "\xE2\x82\xAC" " " "\xE6\x97\xA5\xE6\x9C\xAC" " " "\xF0\x9F\x99\x82");
+}
+
+#if defined(ENABLE_UNQL_NETLOG) && QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+// Test-only TLS material: a throwaway RSA key and two self-signed certificates for "localhost" (A also for
+// IP 127.0.0.1, B only for the DNS name). They protect nothing and are trusted only inside this test process.
+// extendedKeyUsage=serverAuth and notBefore 2019-01-01 (valid until 2118-12-31) are needed on macOS: Secure
+// Transport rejects server certificates without serverAuth, and those issued after 2019-07-01 with a validity
+// over 825 days. Regenerate with (LibreSSL/OpenSSL; ca.cnf: a minimal `openssl ca` config whose extension
+// sections set subjectAltName, extendedKeyUsage=serverAuth, basicConstraints=critical,CA:FALSE,
+// keyUsage=critical,digitalSignature,keyEncipherment):
+//   openssl genrsa -out key.pem 2048
+//   openssl req -new -key key.pem -subj "/CN=localhost" -out ss.csr
+//   openssl ca -batch -config ca.cnf -selfsign -keyfile key.pem -in ss.csr \
+//       -startdate 20190101000000Z -enddate 21181231235959Z -extensions <section> -out cert.pem
+const char kTestTlsKeyPem[] = R"(-----BEGIN RSA PRIVATE KEY-----
+MIIEpgIBAAKCAQEA0ouCVHxxU4PZl4oz4ylAQk0WU+o4ohcDWAP3AwHrPiLc1DLc
+Jf3mCt8ifA74zWvFOCTzTGDpgxTK9obsTzuV7582JOMe6FM9fk3PuUJne8Syh60m
+7TpSlLcKJa2DZL4iQjCNdIzjGLLYAB+J3b8ZoDzC+TmkUQLErXj0N+Uo/8txthBC
+/CttnMY2TLQCwSQJlap8sJ/pzeCYAw26Lw7/Yi+TbpWF+e5EyGxnWv8jkueFe6Ui
+hTCvcMgpVP222ZulFdAxpzys7jSgX4JBipeGItUDZ+/R9AIgpqLYriP+uVYcZJ3S
+OkTnBNYHwZsaweNMk73bAS0PyQnPvuk/uc51hwIDAQABAoIBAQDLsHI/IEFXBaj9
+5ZN7Qg5L1l4ygteVYOQ4Q2W2gCXA8GNp22aGTtM+U07+bFGiEpAzV/QVQXDIAta0
+mCWIJeJRd1sfZqchJl7IkajT1v1cjRgXEJonSZRZEZf8iZgjX5qvJF/FkQOngmZc
+ACcV42p8TixmhrCEO0RhezHx3X7Dr6IS0OToMwhJrq/KGd5L0IBxYPzLuV6133e+
+QRCE0hzadCh1vudxEkJnHhKxcJ8/8Z8CI07lnUL1TzG/WKG+YtJtw6IJ90Vy/BP+
+gAKcI4bOXVqB2/KXDMM5mFz8G5DHoGpd+to1uC80mb5wmYn3qWA0o5NgdayiHtbR
+q5znwLEpAoGBAPTX3dvqt984Z1QW6sVxt6HdLqn5JJ6Ioz7S+9AGZZz+wR/x1Xo3
+OggrJHRSir/bV+7EpnHvojJ3eyhGbtwLi1+zIoZmBmIiZefF0DNw20l06pMEF3dj
+QEn+O2i3UwU+Z5TzqqltV70jeevzVJ03Y2Xkef4IptjCdGH9dhqCERpzAoGBANwj
+jEUfhuUIjeRqX77vys4A0yQTqjOsYpTMA264R2AZzfqC3qu9sMMxNgftBYAYcfXm
+Ua4GTsaLu/BPfHVwdtUdqIehzcmleMeNtSrswEqDSRUW6edXuD95YQkKy+ZPAE2K
+HZ9qqxRXGjGPLtLHgeBF05BFbOgP3D/l2gPAiY+dAoGBALoGPOE2z2cA0rj4BH3p
+LY0EoMyxp5nv1KAJ6xqdkZybjh34PqrxxNyp8rOSdyrXu1KFBLUyTXisgN0TzmzP
+NKCMWOHmKFltKyHSkKJUz7da5lK23CFwPks5puejyacFR+vKylKZ6fyhNKQJp7Mf
+fxzOX8WbyzCLZaOB0LbJNbdzAoGBAMfdKmQznHhizNidz3H+KeXgj9IIXJXvo80u
+cMtcWckhhIY1vU61uT9udXy6sCy9hPHZez0BkxHmGeqzb+77/Ze+Bp2lxL2YE1Ey
+ElL3ghnkmjygghq85JYUcIoSGE9wWHkNtZlf8hVUg36NXdiWtA7Xtp4cuiTzCWem
+GssfSoVtAoGBAJLyHvGOH0SkpIX2+eJ8S7PlBTNOfyVSWyFx6syzTR9p0Vu7zhsb
+NwVYhd6JVWYe928xvzD4fdI8wEJCbJY3zLNSnzESL8OzPm/A2gQXOFNEHbUy9biJ
+E71UhCERXcKG2UJwtILG58Z7QSJcOLF9WQS4sX25bH4fphTZfbTM8gqS
+-----END RSA PRIVATE KEY-----
+)";
+
+// Certificate A: SAN DNS:localhost and IP:127.0.0.1.
+const char kTestTlsCertIpAndDnsPem[] = R"(-----BEGIN CERTIFICATE-----
+MIIC9zCCAd+gAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9j
+YWxob3N0MCAXDTE5MDEwMTAwMDAwMFoYDzIxMTgxMjMxMjM1OTU5WjAUMRIwEAYD
+VQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDS
+i4JUfHFTg9mXijPjKUBCTRZT6jiiFwNYA/cDAes+ItzUMtwl/eYK3yJ8DvjNa8U4
+JPNMYOmDFMr2huxPO5XvnzYk4x7oUz1+Tc+5Qmd7xLKHrSbtOlKUtwolrYNkviJC
+MI10jOMYstgAH4ndvxmgPML5OaRRAsStePQ35Sj/y3G2EEL8K22cxjZMtALBJAmV
+qnywn+nN4JgDDbovDv9iL5NulYX57kTIbGda/yOS54V7pSKFMK9wyClU/bbZm6UV
+0DGnPKzuNKBfgkGKl4Yi1QNn79H0AiCmotiuI/65VhxkndI6ROcE1gfBmxrB40yT
+vdsBLQ/JCc++6T+5znWHAgMBAAGjUTBPMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcE
+fwAAATATBgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB
+/wQEAwIFoDANBgkqhkiG9w0BAQsFAAOCAQEAel3H5z4sEYY7cbJAYpGTE2Q0/U5b
+SQ7v0Zv4NngihgSA8Gj1TKlcwlu2xaAF2Pv1rUguC0/fVG30M5Z4SBszYkmdLeUx
+bzp78j8M5wJd7TnUIeKHFlrevpMaq2HE5Y6U217NXKg5mVbB5SRHLBdXNJlhpzjF
+XgScpOVIWXoQqsKWxnulA3t/B2mzBO3cOqRFkrH/LYAW4O2LeN/ceM1Yr296+Xsw
+OpVTRH2betUTk3fWxIhgnw6Y7P9qhbizxxjvtxLzp1vXuuAfluFli0m0VUU4wHP+
+RL6VoYtwO4/kJDUJOs0mlGuEpNf3qtLKulQXE31GDtJdUbvGH0+/UriZHg==
+-----END CERTIFICATE-----
+)";
+
+// Certificate B: SAN DNS:localhost only (for tests of host name verification).
+const char kTestTlsCertDnsOnlyPem[] = R"(-----BEGIN CERTIFICATE-----
+MIIC8TCCAdmgAwIBAgICEAEwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9j
+YWxob3N0MCAXDTE5MDEwMTAwMDAwMFoYDzIxMTgxMjMxMjM1OTU5WjAUMRIwEAYD
+VQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDS
+i4JUfHFTg9mXijPjKUBCTRZT6jiiFwNYA/cDAes+ItzUMtwl/eYK3yJ8DvjNa8U4
+JPNMYOmDFMr2huxPO5XvnzYk4x7oUz1+Tc+5Qmd7xLKHrSbtOlKUtwolrYNkviJC
+MI10jOMYstgAH4ndvxmgPML5OaRRAsStePQ35Sj/y3G2EEL8K22cxjZMtALBJAmV
+qnywn+nN4JgDDbovDv9iL5NulYX57kTIbGda/yOS54V7pSKFMK9wyClU/bbZm6UV
+0DGnPKzuNKBfgkGKl4Yi1QNn79H0AiCmotiuI/65VhxkndI6ROcE1gfBmxrB40yT
+vdsBLQ/JCc++6T+5znWHAgMBAAGjSzBJMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAT
+BgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIF
+oDANBgkqhkiG9w0BAQsFAAOCAQEAYf0/ele664z5N0jQKaKGxMzIMOWCFq21ucgn
+zoRh1/Dd1H5bY7mXC5Gpw+2sDZaOcPpii2KT3SYSy+LJgqriwCN7bVVuAYyahaTX
+rZSkqPK4aDQXE5EZ1qOPZhbGy/jRQ5Ldjr/JIkPkoO1kl5tXMYYVsDw1r/VLDKhY
+qo1YZBFFWZtMSdqvXuF9mAXc7zSA/9X5qco6g0kfpdNN18EcIpBbmOf1JQrxO3+U
+gWP3ga3XEAW1fo+My4jMAZcRyLN+R8ZIABoABHt/+EwFQiD1z7aFbsj7vSOJzhVV
+WvDojRAvUP4spkaYC02HF+HzAu4+SLc3x2nVBBeWFOfVZeamog==
+-----END CERTIFICATE-----
+)";
+
+// The writer's QSslSocket copies the default configuration when it is created: the default is process-wide,
+// so a test restores it.
+struct DefaultSslConfigGuard
+{
+    QSslConfiguration m_saved;
+    DefaultSslConfigGuard() : m_saved(QSslConfiguration::defaultConfiguration()) {}
+    ~DefaultSslConfigGuard() { QSslConfiguration::setDefaultConfiguration(m_saved); }
+};
+
+void trustCertificate(const QSslCertificate &cert)
+{
+    QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
+    cfg.addCaCertificate(cert);
+    QSslConfiguration::setDefaultConfiguration(cfg);
+}
+
+bool listenWithCertificate(QSslServer &server, const char *certPem, const QHostAddress &address = QHostAddress::LocalHost)
+{
+    const QList<QSslCertificate> chain = QSslCertificate::fromData(QByteArray(certPem), QSsl::Pem);
+    const QSslKey key(QByteArray(kTestTlsKeyPem), QSsl::Rsa, QSsl::Pem);
+    if (chain.isEmpty() || key.isNull())
+        return false;
+    QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
+    cfg.setLocalCertificate(chain.first());
+    cfg.setPrivateKey(key);
+    cfg.setPeerVerifyMode(QSslSocket::VerifyNone);
+    server.setSslConfiguration(cfg);
+    return server.listen(address, 0);
+}
+
+// Schannel (Windows) does not use the CA certificates that the application sets, so the writer cannot trust the test
+// certificate there: the TLS tests do not run on it (not verified on Windows).
+bool tlsTestsUnsupported(QString &reason)
+{
+    if (!QSslSocket::supportsSsl()) {
+        reason = "No TLS backend available";
+        return true;
+    }
+    if (QSslSocket::activeBackend() == QLatin1String("schannel")) {
+        reason = "Schannel ignores the CA certificates set by the application: TLS tests not run";
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef ENABLE_UNQL_NETLOG
+// Octet counting (RFC 5425 4.3, RFC 6587 3.4.1): "<length> SP <message>", repeated. Returns false on a malformed
+// frame, a missing byte or leftover bytes.
+bool parseOctetFrames(const QByteArray &stream, QList<QByteArray> &frames)
+{
+    frames.clear();
+    int pos = 0;
+    while (pos < stream.size()) {
+        int digits = 0;
+        qint64 len = 0;
+        while (pos < stream.size() && stream.at(pos) >= '0' && stream.at(pos) <= '9') {
+            if (digits == 0 && stream.at(pos) == '0')
+                return false;
+            len = len * 10 + (stream.at(pos) - '0');
+            if (len > 1000000)
+                return false;
+            ++digits;
+            ++pos;
+        }
+        if (digits == 0 || pos >= stream.size() || stream.at(pos) != ' ')
+            return false;
+        ++pos;
+        if (pos + len > stream.size())
+            return false;
+        frames.append(stream.mid(pos, int(len)));
+        pos += int(len);
+    }
+    return true;
+}
+
+const char *const kRfc5424TimestampRe = "\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d{1,6})?(Z|[+-]\\d\\d:\\d\\d)";
+
+// Restores the application name when the test ends, also when a check fails.
+struct AppNameGuard
+{
+    QString m_saved;
+    AppNameGuard() : m_saved(QCoreApplication::applicationName()) {}
+    ~AppNameGuard() { QCoreApplication::setApplicationName(m_saved); }
+};
+
+// Reads datagrams until one contains the text; "all" gets every datagram read.
+QByteArray receiveDatagramContaining(QUdpSocket &receiver, const QByteArray &text, QList<QByteArray> &all)
+{
+    for (int attempts = 0; attempts < 20; ++attempts) {
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(receiver.pendingDatagramSize());
+            receiver.readDatagram(datagram.data(), datagram.size());
+            all.append(datagram);
+            if (datagram.contains(text))
+                return datagram;
+        }
+        receiver.waitForReadyRead(300);
+    }
+    return QByteArray();
+}
+
+// Checks a TCP or TLS stream of a syslog logger; returns an empty string when it is right.
+QString checkSyslogOctetStream(const QByteArray &stream)
+{
+    QList<QByteArray> frames;
+    if (!parseOctetFrames(stream, frames))
+        return "not a valid octet counted stream: " + QString::fromLatin1(stream.left(300));
+    int multiline = 0;
+    bool openedWithConfig = false;
+    const QList<QByteArray> &constFrames = frames; // no std::as_const: C++17 is not set for Qt 5
+    for (const QByteArray &f : constFrames) {
+        if (!f.startsWith('<'))
+            return "frame does not start with '<': " + QString::fromUtf8(f);
+        if (f.contains("line1\nline2"))
+            ++multiline;
+        if (f.contains("Opened with WriterConfig:")) {
+            if (!f.contains("Transport Protocol"))
+                return "internal multi-line message split: " + QString::fromUtf8(f);
+            openedWithConfig = true;
+        }
+    }
+    if (multiline != 1)
+        return QString("frames with the multi-line message: %1").arg(multiline);
+    if (!openedWithConfig)
+        return "no frame with 'Opened with WriterConfig:'";
+    return QString();
+}
+#endif
+
+QByteArray readRaw(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        qWarning() << "Failed opening" << path << ":" << f.errorString();
+        return QByteArray();
+    }
+    return f.readAll();
+}
+
+struct CerrRedirect
+{
+    std::streambuf *m_old;
+    explicit CerrRedirect(std::streambuf *b) : m_old(std::cerr.rdbuf(b)) {}
+    ~CerrRedirect() { std::cerr.rdbuf(m_old); }
+};
+}
 
 #ifdef ENABLE_UNQL_NETLOG
 // A TCP server on 127.0.0.1 used as the far end of the network writers.
@@ -126,12 +374,28 @@ private slots:
     void test_removeUnattachedWriterDoesNotDestroyActiveWriter();
     void test_recreateFileLoggerBeforeDeleteLaterCompletes();
     void test_fileRotationStatePreservedAcrossTemporaryLoggers();
+    void test_fileWriterWritesUtf8();
+    void test_setModuleNameKeepsNonAsciiName();
+    void test_consoleWriterWritesLocal8Bit();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
     void test_rsyslogSeverityMapping();
     void test_rsyslogWriterTransmitsOverUdp();
     void test_rsyslogWriterDormantLifecycleAndPurge();
+    void test_rsyslogWriterTransmitsUtf8OverUdp();
+    void test_networkWriterTransmitsUtf8OverTcp();
+    void test_rsyslogUdpDatagramIsRfc5424();
+    void test_rsyslogCustomTimestampFormatStillHasTimestamp();
+    void test_rsyslogTimestampIsTimeOfEvent();
+    void test_rsyslogTcpUsesOctetCounting();
+    void test_rsyslogInvalidFacilityIsReported();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+    void test_networkWriterTransmitsUtf8OverTls();
+    void test_rsyslogTlsUsesOctetCounting();
+    void test_tlsWriterChecksConfiguredHostName();
+    void test_tlsWriterRejectsHostNameMismatch();
+#endif
     void test_tcpDeleteLoggerWithPurgeDeliversQueuedMessage();
     void test_tcpDeleteLoggerDormantDeliversQueuedMessage();
     void test_flushDoesNotWaitForTlsHandshake();
@@ -154,6 +418,9 @@ private slots:
 
 void TestRegressionCoverage::initTestCase()
 {
+    // On macOS, Qt's Secure Transport backend imports a TLS server's certificate and private key into the user's
+    // login keychain, and every rebuilt test binary must then be allowed to use the key (a system dialog). With this
+    // variable Qt uses a temporary keychain instead. It must be set before the first TLS server starts.
     qputenv("QT_SSL_USE_TEMPORARY_KEYCHAIN", "1");
 }
 
@@ -676,6 +943,99 @@ void TestRegressionCoverage::test_fileRotationStatePreservedAcrossTemporaryLogge
              "Temporary logger recreation lost m_lastUsedFilenames and failed to remove oldest rotated file0");
 }
 
+void TestRegressionCoverage::test_fileWriterWritesUtf8()
+{
+    const QString fileName = uniqueName("regression_utf8_file") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_file"), 1);
+    Logger *logger = ul->createFileLogger("Utf8Logger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+    *logger << UNQL::LOG_INFO << "stream: " << QString::fromUtf8(sample) << UNQL::EOM;
+    logger->log(UNQL::LOG_INFO, "ascii only line 123");
+    ul->flushAllWriters();
+
+    const QByteArray raw = readRaw(fileName);
+    QVERIFY2(raw.contains(sample), raw.toHex(' ').constData());
+    QVERIFY2(raw.contains(QByteArray("stream: ")), raw.toHex(' ').constData());
+    QVERIFY2(raw.count(sample) >= 2, raw.toHex(' ').constData());
+    QVERIFY2(!raw.startsWith("\xEF\xBB\xBF"), "unexpected BOM");
+    QVERIFY(raw.contains(QByteArray("ascii only line 123")));
+    QVERIFY2(!raw.contains(QByteArray("\xE8" " ")), "Latin-1 encoded e-grave found");
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_setModuleNameKeepsNonAsciiName()
+{
+    const QString fileName = uniqueName("regression_utf8_rename") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_rename"), 1);
+    Logger *logger = ul->createFileLogger("OldName", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray newName("Caff" "\xC3\xA8");
+    logger->setModuleName(QString::fromUtf8(newName));
+    logger->log(UNQL::LOG_INFO, "after rename");
+    ul->flushAllWriters();
+
+    const QByteArray raw = readRaw(fileName);
+    QVERIFY2(raw.contains("Changing logger name from OldName to " + newName), raw.toHex(' ').constData());
+    QVERIFY2(!raw.contains(QByteArray("\xEF\xBF\xBD")), "U+FFFD found");
+
+    bool lineHasNewName = false;
+    const QList<QByteArray> lines = raw.split('\n');
+    for (const QByteArray &line : lines) {
+        if (line.contains("after rename") && line.contains(newName)) lineHasNewName = true;
+    }
+    QVERIFY2(lineHasNewName, raw.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_consoleWriterWritesLocal8Bit()
+{
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8_console"), 1);
+    Logger *logger = ul->createConsoleLogger(uniqueName("Utf8Console"), UNQL::ConsoleColorScheme(), wc);
+    QVERIFY(logger != nullptr);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+
+    std::ostringstream captured;
+    {
+        CerrRedirect guard(captured.rdbuf());
+        ul->flushAllWriters();
+    }
+
+    const QByteArray out = QByteArray::fromStdString(captured.str());
+    const QByteArray expected = QString::fromUtf8(sample).toLocal8Bit();
+    QVERIFY2(out.contains(expected), out.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
 #ifdef ENABLE_UNQL_NETLOG
 void TestRegressionCoverage::test_tlsWritersUseSslSockets()
 {
@@ -804,6 +1164,520 @@ void TestRegressionCoverage::test_rsyslogWriterDormantLifecycleAndPurge()
     QVERIFY2(rwGuard.isNull(), "Dormant RSyslogWriter was not purged by purgeUnusedWriters()");
 }
 
+void TestRegressionCoverage::test_rsyslogWriterTransmitsUtf8OverUdp()
+{
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+    const quint16 port = receiver.localPort();
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 1;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_utf8"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogUtf8Logger", "TEST_UTF8_ID", 16, "127.0.0.1", port, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+    logger->flush();
+
+    bool found = false;
+    QByteArray lastDatagram;
+    for (int attempts = 0; attempts < 10 && !found; ++attempts) {
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(receiver.pendingDatagramSize());
+            receiver.readDatagram(datagram.data(), datagram.size());
+            lastDatagram = datagram;
+            if (datagram.contains(sample)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) receiver.waitForReadyRead(300);
+    }
+    QVERIFY2(found, lastDatagram.toHex(' ').constData());
+    // RFC 5424 6.4: the UTF-8 MSG starts with the BOM, right after the structured data ("-").
+    QVERIFY2(lastDatagram.contains(QByteArray(" - " "\xEF\xBB\xBF" "[")), lastDatagram.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTcp()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 60;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tcp_utf8"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TcpUtf8Logger"), "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections() || server.waitForNewConnection(50); }, 5000));
+    QTcpSocket *sock = server.nextPendingConnection();
+    QVERIFY(sock != nullptr);
+
+    const QByteArray sample = sampleUtf8();
+    QByteArray received;
+    int attempt = 0;
+    const bool got = QTest::qWaitFor([&] {
+        // Log again now and then, in case the writer was not connected yet.
+        if (attempt++ % 20 == 0) {
+            logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+            logger->flush();
+        }
+        sock->waitForReadyRead(10);
+        received += sock->readAll();
+        return received.contains(sample);
+    }, 5000);
+    QVERIFY2(got, received.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    sock->close();
+    server.close();
+}
+
+void TestRegressionCoverage::test_rsyslogUdpDatagramIsRfc5424()
+{
+    AppNameGuard appGuard;
+    QCoreApplication::setApplicationName("My App"); // read by the writer in its constructor
+
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 1;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_rfc"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogRfcLogger", "MSG ID", 16, "127.0.0.1", receiver.localPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", "rfc check");
+    logger->flush();
+
+    QList<QByteArray> all;
+    const QByteArray datagram = receiveDatagramContaining(receiver, "rfc check", all);
+    QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+
+    const QString packet = QString::fromUtf8(datagram);
+    const QRegularExpression re(QString("^<134>1 %1 [!-~]{1,255} My_App [!-~]{1,128} MSG_ID - ")
+                                .arg(kRfc5424TimestampRe));
+    QVERIFY2(re.match(packet).hasMatch(), qPrintable(packet));
+    QVERIFY2(!datagram.endsWith('\n') && !datagram.endsWith('\r'), datagram.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_rsyslogCustomTimestampFormatStillHasTimestamp()
+{
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 1;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_cts"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogCtsLogger", "CTS_ID", 16, "127.0.0.1", receiver.localPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->setTimeStampFormat("HH:mm:ss");
+    logger->log(UNQL::LOG_INFO, "%s", "custom ts");
+    logger->flush();
+
+    QList<QByteArray> all;
+    const QByteArray datagram = receiveDatagramContaining(receiver, "custom ts", all);
+    QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+
+    const QStringList tokens = QString::fromUtf8(datagram).split(' ');
+    QVERIFY2(tokens.size() > 2, datagram.constData());
+    const QRegularExpression re(QString("^%1$").arg(kRfc5424TimestampRe));
+    QVERIFY2(re.match(tokens.at(1)).hasMatch(), datagram.constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_rsyslogTimestampIsTimeOfEvent()
+{
+    // With the default time stamp format the TIMESTAMP is the time the message was logged, not the time it was sent
+    QUdpSocket receiver;
+    QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::UDP;
+    wc.writerFlushSecs = 3600; //sent only by the flush below
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_evt"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogEvtLogger", "EVT_ID", 16, "127.0.0.1", receiver.localPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QDateTime loggedAt = QDateTime::currentDateTime();
+    logger->log(UNQL::LOG_INFO, "%s", "event time");
+    QTest::qWait(3000);
+    const QDateTime sentAt = QDateTime::currentDateTime();
+    logger->flush();
+
+    QList<QByteArray> all;
+    const QByteArray datagram = receiveDatagramContaining(receiver, "event time", all);
+    QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+    const QStringList tokens = QString::fromUtf8(datagram).split(' ');
+    QVERIFY2(tokens.size() > 2, datagram.constData());
+    const QDateTime ts = QDateTime::fromString(tokens.at(1), Qt::ISODateWithMs);
+    QVERIFY2(ts.isValid(), datagram.constData());
+    //the default format has whole seconds
+    QVERIFY2(qAbs(ts.msecsTo(loggedAt)) < 1500, qPrintable(tokens.at(1) + " is not the time of the event " + loggedAt.toString(Qt::ISODateWithMs)));
+    QVERIFY2(ts.msecsTo(sentAt) > 1500, qPrintable(tokens.at(1) + " is the time of sending"));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_rsyslogTcpUsesOctetCounting()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TCP;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_tcp"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogTcpLogger", "TCP_ID", 16, "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", "first line");
+    logger->log(UNQL::LOG_INFO, "%s", "line1\nline2");
+
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections() || server.waitForNewConnection(50); }, 5000));
+    QTcpSocket *sock = server.nextPendingConnection();
+    QVERIFY(sock != nullptr);
+
+    QByteArray received;
+    const bool got = QTest::qWaitFor([&] {
+        sock->waitForReadyRead(10);
+        received += sock->readAll();
+        return received.contains("first line") && received.contains("line1\nline2");
+    }, 10000);
+    QVERIFY2(got, received.constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(200);
+    received += sock->readAll();
+
+    const QString err = checkSyslogOctetStream(received);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+
+    sock->close();
+    server.close();
+}
+
+void TestRegressionCoverage::test_rsyslogInvalidFacilityIsReported()
+{
+    {
+        QUdpSocket receiver;
+        QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+        WriterConfig wc;
+        wc.netProtocol = UNQL::UDP;
+        wc.writerFlushSecs = 1;
+
+        int ok = UNQL::UnqlErrorNoError;
+        UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_fac24"), 1);
+        Logger *logger = ul->createRSyslogLogger("RSyslogFac24Logger", "FAC_ID", 24, "127.0.0.1", receiver.localPort(), wc, ok);
+        QCOMPARE(ok, UNQL::UnqlErrorImpossibleToCreateWriter);
+        QVERIFY(logger != nullptr);
+
+        logger->log(UNQL::LOG_INFO, "%s", "bad facility");
+        logger->flush();
+
+        QList<QByteArray> all;
+        const QByteArray datagram = receiveDatagramContaining(receiver, "bad facility", all);
+        QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+        // facility 1 (user-level) * 8 + severity 6
+        QVERIFY2(datagram.startsWith("<14>1 "), datagram.constData());
+
+        // the warning may come before or after the message: read what is left
+        receiver.waitForReadyRead(300);
+        while (receiver.hasPendingDatagrams()) {
+            QByteArray d;
+            d.resize(receiver.pendingDatagramSize());
+            receiver.readDatagram(d.data(), d.size());
+            all.append(d);
+        }
+        bool warned = false;
+        const QList<QByteArray> &constAll = all; // no std::as_const: C++17 is not set for Qt 5
+        for (const QByteArray &d : constAll)
+            warned = warned || d.contains("0-23");
+        QVERIFY2(warned, "no datagram reports the facility range");
+
+        delete logger;
+        ul->purgeUnusedWriters();
+    }
+    {
+        QUdpSocket receiver;
+        QVERIFY(receiver.bind(QHostAddress::LocalHost, 0));
+
+        WriterConfig wc;
+        wc.netProtocol = UNQL::UDP;
+        wc.writerFlushSecs = 1;
+
+        int ok = UNQL::UnqlErrorNoError;
+        UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_fac23"), 1);
+        Logger *logger = ul->createRSyslogLogger("RSyslogFac23Logger", "FAC_ID", 23, "127.0.0.1", receiver.localPort(), wc, ok);
+        QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+        logger->log(UNQL::LOG_INFO, "%s", "good facility");
+        logger->flush();
+
+        QList<QByteArray> all;
+        const QByteArray datagram = receiveDatagramContaining(receiver, "good facility", all);
+        QVERIFY2(!datagram.isEmpty(), "Did not receive the UDP syslog datagram");
+        QVERIFY2(datagram.startsWith("<190>1 "), datagram.constData());
+
+        delete logger;
+        ul->purgeUnusedWriters();
+    }
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+void TestRegressionCoverage::test_networkWriterTransmitsUtf8OverTls()
+{
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
+
+    // Declared first: it must outlive the logger, whose socket copies the default configuration.
+    DefaultSslConfigGuard guard;
+    const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertIpAndDnsPem), QSsl::Pem);
+    QVERIFY(!certs.isEmpty());
+    trustCertificate(certs.first());
+
+    QSslServer server;
+    // The first server side handshake of a process can take several seconds on macOS (Secure Transport sets up
+    // the server identity): give the server time, and let the writer retry quickly if its own wait expires.
+    server.setHandshakeTimeout(30000);
+    QVERIFY(listenWithCertificate(server, kTestTlsCertIpAndDnsPem));
+
+    // The server's side of the handshake runs on this thread: the test waits with QTest::qWaitFor, which processes
+    // events. A flush() before the handshake ends would not send anything (the messages stay queued until the
+    // writer is connected), so the writer flushes on its own timer.
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 2;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tls_utf8"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TlsUtf8Logger"), "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray sample = sampleUtf8();
+    logger->log(UNQL::LOG_INFO, "%s", sample.constData());
+
+    // Keep this thread processing events: the server's handshake runs here.
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections(); }, 30000));
+    QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+    QVERIFY(sock != nullptr);
+
+    QByteArray received;
+    const bool got = QTest::qWaitFor([&] {
+        received += sock->readAll();
+        return received.contains(sample);
+    }, 10000);
+    QVERIFY2(got, received.toHex(' ').constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    sock->close();
+    server.close();
+}
+
+void TestRegressionCoverage::test_rsyslogTlsUsesOctetCounting()
+{
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
+
+    // Declared first: it must outlive the logger (see test_networkWriterTransmitsUtf8OverTls).
+    DefaultSslConfigGuard guard;
+    const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertIpAndDnsPem), QSsl::Pem);
+    QVERIFY(!certs.isEmpty());
+    trustCertificate(certs.first());
+
+    QSslServer server;
+    server.setHandshakeTimeout(30000);
+    QVERIFY(listenWithCertificate(server, kTestTlsCertIpAndDnsPem));
+
+    // The writer flushes on its own timer (see test_networkWriterTransmitsUtf8OverTls).
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 2;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_rsyslog_tls"), 1);
+    Logger *logger = ul->createRSyslogLogger("RSyslogTlsLogger", "TLS_ID", 16, "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", "first line");
+    logger->log(UNQL::LOG_INFO, "%s", "line1\nline2");
+
+    QVERIFY(QTest::qWaitFor([&] { return server.hasPendingConnections(); }, 30000));
+    QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+    QVERIFY(sock != nullptr);
+
+    QByteArray received;
+    const bool got = QTest::qWaitFor([&] {
+        received += sock->readAll();
+        return received.contains("first line") && received.contains("line1\nline2");
+    }, 10000);
+    QVERIFY2(got, received.constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(200);
+    received += sock->readAll();
+
+    const QString err = checkSyslogOctetStream(received);
+    QVERIFY2(err.isEmpty(), qPrintable(err));
+
+    sock->close();
+    server.close();
+}
+
+void TestRegressionCoverage::test_tlsWriterChecksConfiguredHostName()
+{
+    // The certificate names only "localhost". The writer must check it against the host name it was given, not
+    // against the IP address it resolves the name to (RFC 5425 5.2).
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
+
+    DefaultSslConfigGuard guard;
+    const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertDnsOnlyPem), QSsl::Pem);
+    QVERIFY(!certs.isEmpty());
+    trustCertificate(certs.first());
+
+    // The writer connects to the first address of "localhost" (::1 on most systems): the server listens there.
+    const QList<QHostAddress> addresses = QHostInfo::fromName("localhost").addresses();
+    if (addresses.isEmpty())
+        QSKIP("localhost does not resolve");
+
+    QSslServer server;
+    server.setHandshakeTimeout(30000);
+    if (!listenWithCertificate(server, kTestTlsCertDnsOnlyPem, addresses.first()))
+        QSKIP(qPrintable(QString("cannot listen on localhost (%1)").arg(addresses.first().toString())));
+
+    // The writer flushes on its own timer (see test_networkWriterTransmitsUtf8OverTls).
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 2;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tls_hostname"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TlsHostNameLogger"), "localhost", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QByteArray text("host name verified");
+    logger->log(UNQL::LOG_INFO, "%s", text.constData());
+
+    QVERIFY2(QTest::qWaitFor([&] { return server.hasPendingConnections(); }, 30000),
+             "the writer did not complete the TLS handshake with a certificate valid for its host name");
+    QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+    QVERIFY(sock != nullptr);
+
+    QByteArray received;
+    QVERIFY2(QTest::qWaitFor([&] { received += sock->readAll(); return received.contains(text); }, 10000),
+             received.constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    sock->close();
+    server.close();
+}
+
+void TestRegressionCoverage::test_tlsWriterRejectsHostNameMismatch()
+{
+    // Same certificate (valid only for "localhost"), writer created for "127.0.0.1": the writer must refuse the
+    // server and send nothing. Depending on the TLS backend the client refuses the certificate before the server side
+    // of the handshake ends (OpenSSL: the server sees an error) or after it (Secure Transport: the server gets a
+    // connection that the client closes without sending anything). Both are accepted.
+    QString skipReason;
+    if (tlsTestsUnsupported(skipReason))
+        QSKIP(qPrintable(skipReason));
+
+    DefaultSslConfigGuard guard;
+    const QList<QSslCertificate> certs = QSslCertificate::fromData(QByteArray(kTestTlsCertDnsOnlyPem), QSsl::Pem);
+    QVERIFY(!certs.isEmpty());
+    trustCertificate(certs.first());
+
+    QSslServer server;
+    server.setHandshakeTimeout(30000);
+    QVERIFY(listenWithCertificate(server, kTestTlsCertDnsOnlyPem));
+    int handshakesStarted = 0;
+    int serverErrors = 0;
+    connect(&server, &QSslServer::startedEncryptionHandshake, this, [&](QSslSocket *) { ++handshakesStarted; });
+    connect(&server, &QSslServer::errorOccurred, this, [&](QSslSocket *, QAbstractSocket::SocketError) { ++serverErrors; });
+
+    WriterConfig wc;
+    wc.netProtocol = UNQL::TLS;
+    wc.writerFlushSecs = 1;
+    wc.reconnectionSecs = 3600;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_tls_mismatch"), 1);
+    Logger *logger = ul->createNetworkLogger(uniqueName("TlsMismatchLogger"), "127.0.0.1", server.serverPort(), wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->log(UNQL::LOG_INFO, "%s", "must not be sent");
+
+    QVERIFY2(QTest::qWaitFor([&] { return server.hasPendingConnections() || serverErrors > 0; }, 30000),
+             qPrintable(QString("the handshake neither failed nor completed (handshakes started: %1)").arg(handshakesStarted)));
+    QVERIFY(handshakesStarted > 0);
+
+    if (server.hasPendingConnections()) {
+        // the server side completed: the client must close without sending anything
+        QSslSocket *sock = qobject_cast<QSslSocket *>(server.nextPendingConnection());
+        QVERIFY(sock != nullptr);
+        QByteArray received;
+        const bool closed = QTest::qWaitFor([&] {
+            received += sock->readAll();
+            return sock->state() == QAbstractSocket::UnconnectedState;
+        }, 15000);
+        received += sock->readAll();
+        QVERIFY2(closed, "the writer kept a connection to a server whose certificate does not match its host");
+        QVERIFY2(received.isEmpty(), received.constData());
+    }
+    // else: the handshake failed on the server side, no application data can have been sent
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTest::qWait(100);
+    server.close();
+}
+#endif
+
 void TestRegressionCoverage::test_tcpDeleteLoggerWithPurgeDeliversQueuedMessage()
 {
     FakeServer srv;
@@ -850,18 +1724,17 @@ void TestRegressionCoverage::test_rsyslogTcpDeleteLoggerKeepsSyslogFormat()
     delete logger;
     ul->purgeUnusedWriters();
 
-    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text.toLatin1()); }, 3000),
-             "The server did not receive the message of a deleted syslog logger");
-    // a message formatted without the syslog header starts with its time stamp "[yyyy-..."; on this version a
-    // multi-line message continues on lines of its own (CR LF framing), so only the message starts are checked
-    const QList<QByteArray> lines = srv.data.split('\n');
+    // the stream is octet counted (RFC 6587 3.4.1): wait until it holds the text in complete frames
+    QList<QByteArray> frames;
+    QVERIFY2(QTest::qWaitFor([&]() { return srv.data.contains(text.toUtf8()) && parseOctetFrames(srv.data, frames); }, 3000),
+             qPrintable("The server did not receive the message of a deleted syslog logger in complete frames: "
+                        + QString::fromUtf8(srv.data.left(300))));
+    // a message formatted without the syslog header starts with its time stamp "[yyyy-..." instead of "<PRI>"
     int checked = 0;
-    for (const QByteArray &line : lines) {
-        if (line.contains(text.toLatin1()) || line.contains("LogWriter Started")) {
-            QVERIFY2(line.startsWith("<"), qPrintable("A message without the syslog header was sent: " + QString::fromLatin1(line)));
+    for (const QByteArray &frame : frames) {
+        QVERIFY2(frame.startsWith("<"), qPrintable("A message without the syslog header was sent: " + QString::fromUtf8(frame)));
+        if (frame.contains(text.toUtf8()) || frame.contains("LogWriter Started"))
             ++checked;
-        }
-        QVERIFY2(!line.startsWith("[2"), qPrintable("A message without the syslog header was sent: " + QString::fromLatin1(line)));
     }
     QVERIFY(checked >= 2);
 }

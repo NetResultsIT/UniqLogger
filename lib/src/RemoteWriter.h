@@ -25,7 +25,8 @@ protected:
     QSslSocket *m_pSslSocket;
     QTimer *m_pReconnectionTimer;
     QTimer *m_pConnectTimeoutTimer;
-    QString m_serverAddress;
+    QString m_serverAddress;    // the IP address used to connect (resolved from the host name given)
+    QString m_serverHostName;   // the host name as given: the TLS certificate is checked against it
     quint16 m_serverPort;
 
     /*! Connection state, accessed only on the writer's thread (the writer's destructor included) */
@@ -36,6 +37,7 @@ protected:
 
 protected:
     virtual QString getMessage();
+    virtual QByteArray frameMessage(const QString &msg) const;
 
     void failConnectionAttempt();
     void finalFlush();

@@ -12,6 +12,7 @@ class RSyslogWriter: public RemoteWriter
     SysLogMessageFactory m_SyslogMessageFactory;
 
     QString getMessage() override;
+    QByteArray frameMessage(const QString &msg) const override;
 
 public:
     RSyslogWriter(const QString &i_id, quint8 i_facility, const QString &aServerAddress, quint16 aServerPort, const WriterConfig &wconf);

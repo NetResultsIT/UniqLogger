@@ -15,6 +15,7 @@ RemoteWriter::RemoteWriter(const QString &aServerAddress, quint16 aServerPort, c
 {
     //ensure we're using an IP address instead of an alphanumeric one
     m_serverAddress = aServerAddress;
+    m_serverHostName = aServerAddress;
     if (QHostAddress(m_serverAddress).isNull()) {
         QHostInfo info = QHostInfo::fromName(m_serverAddress);
         if (!info.addresses().isEmpty()) {
@@ -45,8 +46,8 @@ RemoteWriter::RemoteWriter(const QString &aServerAddress, quint16 aServerPort, c
 
 /*!
   \brief In the class dtor we want to flush whatever we might have got that is not written
-  \note A subclass that formats the messages (getMessage) calls finalFlush() in its own destructor, because here
-        its overrides are no longer reachable.
+  \note A subclass that formats or frames the messages (getMessage, frameMessage) calls finalFlush() in its own
+        destructor, because here its overrides are no longer reachable.
   */
 RemoteWriter::~RemoteWriter()
 {
@@ -135,6 +136,15 @@ RemoteWriter::getMessage()
 }
 
 /*!
+  \brief the bytes sent for one message: UTF-8 followed by CRLF (the syslog writer overrides it)
+  */
+QByteArray
+RemoteWriter::frameMessage(const QString &msg) const
+{
+    return msg.toUtf8() + "\r\n";
+}
+
+/*!
   \brief writes the messages in the queue on the socket if logger is not paused
   */
 void
@@ -148,7 +158,7 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            int wb = m_pUdpSocket->writeDatagram(s.toLatin1()  +"\r\n", QHostAddress(m_serverAddress), m_serverPort);
+            int wb = m_pUdpSocket->writeDatagram(frameMessage(s), QHostAddress(m_serverAddress), m_serverPort);
         }
     } else if (m_connState != Connected) {
         // TCP or TLS not connected (yet): the messages stay queued
@@ -158,13 +168,13 @@ RemoteWriter::writeToDevice()
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pSslSocket->write(s.toLatin1() + "\r\n");
+            m_pSslSocket->write(frameMessage(s));
         }
     } else if (m_pTcpSocket->state() == QAbstractSocket::ConnectedState) {
         int msgcount = m_logMessageList.count();
         for (int i=0; i<msgcount; i++) {
             QString s = this->getMessage();
-            m_pTcpSocket->write(s.toLatin1() + "\r\n");
+            m_pTcpSocket->write(frameMessage(s));
         }
     }
 
@@ -200,7 +210,8 @@ RemoteWriter::connectToServer()
     m_pConnectTimeoutTimer->start(10000);
 
     if (m_Config.netProtocol == UNQL::TLS)
-        m_pSslSocket->connectToHostEncrypted(m_serverAddress, m_serverPort);
+        // connect to the resolved address, but check the certificate against the host name given (RFC 5425 5.2)
+        m_pSslSocket->connectToHostEncrypted(m_serverAddress, m_serverPort, m_serverHostName);
     else
         m_pTcpSocket->connectToHost(m_serverAddress, m_serverPort);
 
