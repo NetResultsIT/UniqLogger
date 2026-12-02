@@ -146,11 +146,21 @@ LogWriter::deactivateWriter()
 /*!
  * \brief LogWriter::setWriterConfig will set a new set of configuration parameters on the specified LogWriter
  * \param wconf the configuration params we're going to set
+ * \note the configuration is applied on the writer's thread and the call waits until it is applied, so it can wait for a
+ *       write or a rotation running at that moment on that thread. Called on the writer's own thread, or when that thread
+ *       is not running, it assigns directly.
  */
 void
 LogWriter::setWriterConfig(const WriterConfig &wconf)
 {
-    m_Config = wconf;
+    // The writer thread reads m_Config (timer tick, slots of the network writers): assign it there. Same hazard as
+    // RemoteWriter::flush(): if the thread is running but its event loop has already exited, the call would block.
+    if (thread() && thread()->isRunning() && QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, wconf]() { m_Config = wconf; }, Qt::BlockingQueuedConnection);
+    }
+    else {
+        m_Config = wconf;
+    }
 }
 
 

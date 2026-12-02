@@ -20,6 +20,7 @@
 FileWriter::FileWriter(const WriterConfig &wc)
     : LogWriter(wc)
     , m_rotationCurFileNumber(0)
+    , m_isDormant(false)
 {
     m_logfileBaseName = "uniqlogfile.txt";
     m_lastWrittenDateTime = QDateTime::currentDateTime();
@@ -294,6 +295,7 @@ FileWriter::calculateNextLogFileName()
   \brief this method changes the logfile that is used for the log file
   \param i_filename the new file to be used
   This method is used during log rotation and the filename cannot change extension or path
+  \note m_writeMutex must be held by the caller (the public entry points take it)
   */
 void
 FileWriter::changeOutputFile(const QString &i_filename)
@@ -305,7 +307,6 @@ FileWriter::changeOutputFile(const QString &i_filename)
         ULDBG << "closing logfile already opened: " << m_LogFile.fileName();
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, QString("Closing previously opened logfile ").append(getCurrentLogFilename()) , LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
-        m_streamIsOpen = false;
         m_LogFile.flush();
         m_LogFile.close();
     }
@@ -318,13 +319,11 @@ FileWriter::changeOutputFile(const QString &i_filename)
         ULDBG << "ERROR - Cannot open new logfile " << i_filename;
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_CRITICAL, "Cannot open logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
-        m_streamIsOpen = false;
         m_LogFile.close();
         //TODO - the fallback case is not very clear, we try to log on the default file...
     }
     else
     {
-        m_streamIsOpen = true;
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Opened logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
     }
@@ -355,6 +354,7 @@ QString FileWriter::getCurrentLogFilename() const
 void
 FileWriter::setOutputFile(const QString& i_Filename)
 {
+    QMutexLocker writeLock(&m_writeMutex);
     m_logfileBaseName = i_Filename;
     m_rotationCurFileNumber = 0;
 
@@ -372,12 +372,27 @@ FileWriter::setOutputFile(const QString& i_Filename)
 /*!
   \brief writes the messages in the queue on the current log file, then rotates the files if needed
   \note it runs on the writer thread (timer) and on every thread that calls flush(): one call at a time, so that a rotation
-  is done once and no thread writes while another renames or compresses the files
+  is done once and no thread writes while another renames or compresses the files. It does nothing when the writer is
+  dormant (see deactivateWriter()): the file stays closed and the messages stay queued until activateWriter().
   */
 void
 FileWriter::writeToDevice()
 {
     QMutexLocker writeLock(&m_writeMutex);
+    if (m_isDormant) {
+        ULDBG << "Not writing since the filewriter is dormant";
+        return;
+    }
+    priv_writeLocked();
+}
+
+
+/*!
+  \brief writes the queued messages and rotates the files if needed; m_writeMutex must be held by the caller
+  */
+void
+FileWriter::priv_writeLocked()
+{
     ULDBG << "Writing to file " << m_LogFile.fileName();
 
     mutex.lock();
@@ -387,7 +402,7 @@ FileWriter::writeToDevice()
     }
     mutex.unlock();
 
-    if (!m_streamIsOpen) {
+    if (!m_LogFile.isOpen()) {
         ULDBG << "Stream to file is not open";
         // Reopen the active log file via changeOutputFile(calculateNextLogFileName())
         // instead of setOutputFile(m_LogFile.fileName()), because setOutputFile() would
@@ -582,15 +597,24 @@ void FileWriter::removeOldestFiles()
 
 
 /*!
- * \brief FileWriter::stopLogging Flushes and closes the active log file and marks the stream as closed.
+ * \brief FileWriter::stopLogging Flushes and closes the active log file.
+ * \note it does not make the writer dormant: a later write reopens the file (see deactivateWriter())
  */
 void FileWriter::stopLogging()
+{
+    QMutexLocker writeLock(&m_writeMutex);
+    priv_closeFile();
+}
+
+/*!
+ * \brief FileWriter::priv_closeFile Flushes and closes the log file; m_writeMutex must be held by the caller
+ */
+void FileWriter::priv_closeFile()
 {
     QMutexLocker ml(&mutex);
     //Close current logfile
     m_LogFile.flush();
     m_LogFile.close();
-    m_streamIsOpen = false;
 }
 
 /*!
@@ -602,8 +626,12 @@ void FileWriter::stopLogging()
  */
 void FileWriter::activateWriter()
 {
-    if (!m_streamIsOpen) {
-        changeOutputFile(calculateNextLogFileName());
+    {
+        QMutexLocker writeLock(&m_writeMutex);
+        m_isDormant = false;
+        if (!m_LogFile.isOpen()) {
+            changeOutputFile(calculateNextLogFileName());
+        }
     }
     LogWriter::activateWriter();
 }
@@ -611,13 +639,28 @@ void FileWriter::activateWriter()
 /*!
  * \brief FileWriter::deactivateWriter Puts the FileWriter into dormant state when its last
  *        attached Logger is removed/destroyed (refcount transitions from 2 to 1).
- *        Synchronously flushes any pending messages, stops the periodic flush timer, and
- *        closes the underlying QFile handle so no file descriptor stays open while idle.
+ *        Synchronously writes the queued messages (and those queued by a rotation done by these writes, up to
+ *        three passes), closes the underlying QFile handle so no file descriptor stays open while idle and stops the
+ *        periodic flush timer. The writer stays dormant, its file closed, until activateWriter(): a timer tick or a
+ *        flush that arrives later does not reopen it.
  */
 void FileWriter::deactivateWriter()
 {
-    LogWriter::deactivateWriter();
-    this->stopLogging();
+    {
+        QMutexLocker writeLock(&m_writeMutex);
+        if (m_Config.compressMessages)
+            compressMessages();
+        for (int pass = 0; pass < 3; ++pass) {
+            priv_writeLocked();
+            //a rotation done by a write queues the "Closing/Opened logfile" messages: write them too
+            QMutexLocker ml(&mutex);
+            if (m_logMessageList.isEmpty())
+                break;
+        }
+        priv_closeFile();
+        m_isDormant = true;
+    }
+    QMetaObject::invokeMethod(this, "priv_stopLogTimer");
 }
 
 /*!
@@ -741,8 +784,8 @@ void FileWriter::rotateFileForIncrementalNumbers()
 void FileWriter::rotateFileForStrictRotation()
 {
     ULDBG << "Rotating files for STRICT rotation...";
-    //Close current logfile
-    stopLogging();
+    //Close current logfile (m_writeMutex is held by the write that rotates)
+    priv_closeFile();
 
     //increment the rotation number and calculate the max rotation filename
     if (m_rotationCurFileNumber < m_Config.maxFileNum - 1) {

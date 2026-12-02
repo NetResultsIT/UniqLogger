@@ -97,6 +97,11 @@ private slots: //switch to public to ignore some
     void testRotateWithDailyRotationAndSizeStrict(int compressionAlg=0);
     void testRotateWithDailyRotationAndSizeStrictGzipCompressed();
     void testRotateWithDailyRotationAndSizeStrictZipCompressed();
+
+    //a dormant writer (deactivated, file closed) stays closed until activateWriter(); setWriterConfig runs on the writer thread
+    void testDormantWriterIsNotReopenedByTimerTick();
+    void testFinalRotationMessagesWrittenBeforeDormant();
+    void testSetWriterConfigRunsOnWriterThread();
 };
 
 #endif // TST_FILEWRITERROTATIONS_H

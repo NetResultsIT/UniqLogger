@@ -99,6 +99,20 @@ private:
         bool checkMatchingConfigForWriter(LogWriter &w, const WriterConfig & wc);
         QString writerThreadNamePrefix() const;
 
+        // The get*Writer() bodies. With i_attach the writer is returned with the reference of a new logger already taken (in
+        // the same locked section that finds or creates it), so that nobody can change its configuration or purge it
+        // before the logger is attached: this is what create*Logger() uses.
+        LogWriter* priv_getFileWriter   (const QString &i_filename, const WriterConfig &i_wc, int &o_ok, bool i_attach);
+        LogWriter* priv_getDbWriter     (const QString &i_filename, const WriterConfig &i_wc, int &o_ok, bool i_attach);
+        LogWriter* priv_getNetworkWriter(const QString &i_ha, int i_port, const WriterConfig &i_wc, int &o_ok, bool i_attach);
+        LogWriter* priv_getRSyslogWriter(const QString &i_id, quint8 i_facility, const QString &i_ha, int i_port,
+                                         const WriterConfig &i_wc, int &o_ok, bool i_attach);
+        LogWriter* priv_getConsoleWriter(UNQL::ConsoleColorScheme i_scheme, const WriterConfig &i_wc, int &o_ok, bool i_attach);
+        LogWriter* priv_getDummyWriter  (bool i_attach);
+        LogWriter* priv_getAndroidWriter(const WriterConfig &i_wc, bool i_attach);
+        void priv_startWriter(LogWriter *io_writer);
+        void priv_attachToNewLogger(Logger *io_logger, LogWriter *io_writer);
+
 public:
         static UniqLogger* instance (const QString &ulname=DEF_UNQL_INSTANCE_NAME, int nthreads = 1);
 

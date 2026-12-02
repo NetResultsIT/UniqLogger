@@ -58,6 +58,9 @@ public:
     virtual void run();
     void pauseLogging(bool);
     virtual void flush();
+    /*! \brief Sets a new configuration. It is applied on the writer's thread and the call waits until it is applied, so it
+        can wait for a write or rotation running at that moment on that thread; called on the writer's own thread, or when
+        that thread is not running, it assigns directly. */
     virtual void setWriterConfig( const WriterConfig &wconf);
 };
 

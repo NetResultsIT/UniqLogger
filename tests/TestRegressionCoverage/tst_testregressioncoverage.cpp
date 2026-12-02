@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -12,8 +13,11 @@
 #include <QString>
 #include <QThread>
 
+#include <atomic>
 #include <iostream>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 #include <FileWriter.h>
 #include <Logger.h>
@@ -377,6 +381,9 @@ private slots:
     void test_fileWriterWritesUtf8();
     void test_setModuleNameKeepsNonAsciiName();
     void test_consoleWriterWritesLocal8Bit();
+    void test_getWriterIsNotReservedUntilAttached();
+    void test_concurrentCreateFileLoggerSameFileDifferentConfig();
+    void test_purgeWhileCreatingFileLoggers();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
@@ -719,7 +726,24 @@ void TestRegressionCoverage::test_fileWriterWithoutExtensionDoesNotAppendDot()
     ul->flushAllWriters();
 
     QVERIFY2(QFileInfo::exists(fileName), qPrintable(QString("Expected file missing: %1").arg(fileName)));
+#ifdef Q_OS_WIN
+    // Windows drops a trailing dot from a file name when a file is opened or looked up, so "name." and "name" are the same
+    // file there and QFileInfo::exists(dottedFileName) finds the correct file "name". The folder listing gives the names
+    // the files really have.
+    const QStringList files = QDir::current().entryList(QDir::Files | QDir::Hidden);
+    QVERIFY2(files.contains(fileName), qPrintable(QString("Expected file not listed: %1").arg(fileName)));
+    QVERIFY2(!files.contains(dottedFileName), qPrintable(QString("Unexpected dotted file listed: %1").arg(dottedFileName)));
+#else
     QVERIFY2(!QFileInfo::exists(dottedFileName), qPrintable(QString("Unexpected dotted file exists: %1").arg(dottedFileName)));
+#endif
+    // The writer logs the name it computed, before the file system sees it: this catches an added dot on every platform,
+    // also on Windows, where the dot would be dropped when the file is created.
+    const QString contents = readFile(fileName);
+    const QRegularExpressionMatch opened = QRegularExpression("Opened logfile (.*) for writing").match(contents);
+    QVERIFY2(opened.hasMatch(), qPrintable(QString("No \"Opened logfile\" line in: %1").arg(contents)));
+    const QString openedName = opened.captured(1);
+    QVERIFY2(openedName == fileName || openedName.endsWith("/" + fileName),
+             qPrintable(QString("The writer opened %1 instead of %2").arg(openedName, fileName)));
 
     delete logger;
     removeIfExists(fileName);
@@ -1034,6 +1058,153 @@ void TestRegressionCoverage::test_consoleWriterWritesLocal8Bit()
 
     delete logger;
     ul->purgeUnusedWriters();
+}
+
+void TestRegressionCoverage::test_getWriterIsNotReservedUntilAttached()
+{
+    // Documents the public window that stays: getFileWriter() returns a writer that nothing uses yet, so purgeUnusedWriters()
+    // may delete it (createFileLogger() has no such window).
+    const QString fileName = uniqueName("regression_not_reserved") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_not_reserved"), 1);
+
+    LogWriter &w = ul->getFileWriter(fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QPointer<LogWriter> p(&w);
+    ul->purgeUnusedWriters();
+    QTRY_VERIFY(p.isNull());
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_concurrentCreateFileLoggerSameFileDifferentConfig()
+{
+    // Two threads create a logger on the same file with two different configurations at the same time: exactly one of
+    // them must get the file with its configuration, the other must be told that the configurations are incompatible.
+    const int iterations = 100;
+    WriterConfig cfgA;
+    cfgA.writerFlushSecs = 5;
+    WriterConfig cfgB;
+    cfgB.writerFlushSecs = 7;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_same_file"), 2);
+
+    const QString prefix = uniqueName("regression_same_file");
+    int bad = 0;
+    QString firstBad;
+    QStringList files;
+    for (int i = 0; i < iterations; ++i) {
+        const QString fileName = QString("%1_%2.log").arg(prefix).arg(i);
+        files << fileName;
+        removeIfExists(fileName);
+
+        std::atomic<int> arrived(0);
+        int okA = UNQL::UnqlErrorNoError;
+        int okB = UNQL::UnqlErrorNoError;
+        Logger *loggerA = nullptr;
+        Logger *loggerB = nullptr;
+        std::thread tA([&]() {
+            ++arrived;
+            while (arrived.load() < 2) {}
+            loggerA = ul->createFileLogger("A", fileName, cfgA, okA);
+        });
+        std::thread tB([&]() {
+            ++arrived;
+            while (arrived.load() < 2) {}
+            loggerB = ul->createFileLogger("B", fileName, cfgB, okB);
+        });
+        tA.join();
+        tB.join();
+
+        const bool aWon = (okA == UNQL::UnqlErrorNoError);
+        const bool bWon = (okB == UNQL::UnqlErrorNoError);
+        bool good = (aWon != bWon);
+        if (aWon && okB != UNQL::UnqlErrorWriterConfigIncompatible)
+            good = false;
+        if (bWon && okA != UNQL::UnqlErrorWriterConfigIncompatible)
+            good = false;
+        if (good) {
+            int ok = UNQL::UnqlErrorNoError;
+            const WriterConfig &winner = aWon ? cfgA : cfgB;
+            // the refcount is 2 or more: this call does not change the configuration
+            LogWriter &w = ul->getFileWriter(fileName, winner, ok);
+            if (!(w.getWriterConfig() == winner))
+                good = false;
+        }
+        if (!good) {
+            ++bad;
+            if (firstBad.isEmpty())
+                firstBad = QString("iteration %1: okA=%2 okB=%3").arg(i).arg(okA).arg(okB);
+        }
+        delete loggerA;
+        delete loggerB;
+    }
+    ul->purgeUnusedWriters();
+    qInfo() << "iterations with a wrong outcome:" << bad << firstBad;
+    for (const QString &f : files)
+        QFile::remove(f);
+    QVERIFY2(bad == 0, qPrintable(QString("%1 of %2 iterations: %3").arg(bad).arg(iterations).arg(firstBad)));
+}
+
+void TestRegressionCoverage::test_purgeWhileCreatingFileLoggers()
+{
+    // One thread creates, uses and deletes loggers on new files while another one purges the dormant writers all the time:
+    // no writer may be deleted under the thread that is creating a logger (a workload for AddressSanitizer), and the line
+    // logged on each file must be written before its writer is purged.
+    const int iterations = 200;
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_purge_race"), 2);
+
+    const QString prefix = uniqueName("regression_purge_race");
+    QStringList files;
+    for (int i = 0; i < iterations; ++i)
+        files << QString("%1_%2.log").arg(prefix).arg(i);
+    for (const QString &f : files)
+        removeIfExists(f);
+
+    std::atomic<bool> done(false);
+    std::atomic<int> failures(0);
+    std::thread creator([&]() {
+        for (int i = 0; i < iterations; ++i) {
+            int ok = UNQL::UnqlErrorNoError;
+            Logger *l = ul->createFileLogger("P", files.at(i), wc, ok);
+            if (!l) {
+                ++failures;
+                continue;
+            }
+            l->log(UNQL::LOG_INFO, "line %d", i);
+            delete l;
+        }
+        done = true;
+    });
+    std::thread purger([&]() {
+        while (!done.load()) {
+            ul->purgeUnusedWriters();
+            std::this_thread::yield();
+        }
+    });
+    creator.join();
+    purger.join();
+    ul->purgeUnusedWriters();
+    QTest::qWait(200); // the deleteLater() of the purged writers
+
+    QCOMPARE(failures.load(), 0);
+    int missing = 0;
+    QString firstMissing;
+    for (int i = 0; i < iterations; ++i) {
+        const QString expected = QString("line %1").arg(i);
+        if (!readFile(files.at(i)).contains(expected)) {
+            ++missing;
+            if (firstMissing.isEmpty())
+                firstMissing = files.at(i);
+        }
+    }
+    for (const QString &f : files)
+        QFile::remove(f);
+    QVERIFY2(missing == 0, qPrintable(QString("%1 files without their line, first: %2").arg(missing).arg(firstMissing)));
 }
 
 #ifdef ENABLE_UNQL_NETLOG
@@ -2062,6 +2233,10 @@ void TestRegressionCoverage::test_dbWriterCreatesTableAndLogsEvents()
 
     Logger *logger = ul->createDbLogger("TestDbModule", dbFile, wc, ok);
     QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    // the logger's writer, to wait for its deletion below
+    LogWriter &dw = ul->getDbWriter(dbFile, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QPointer<LogWriter> dwGuard(&dw);
 
     logger->log(UNQL::LOG_INFO, "Info message in SQLite");
     logger->log(UNQL::LOG_WARNING, "Warning message in SQLite");
@@ -2069,6 +2244,10 @@ void TestRegressionCoverage::test_dbWriterCreatesTableAndLogsEvents()
 
     delete logger;
     ul->purgeUnusedWriters();
+    // purgeUnusedWriters() deletes the writer later on its pool thread (deleteLater). Its destructor deletes the database
+    // handler, whose own logger keeps NRDBH.log open until then; Windows cannot delete an open file, so removing
+    // NRDBH.log at the end of this test needs the writer gone.
+    QTRY_VERIFY2(dwGuard.isNull(), "DbWriter was not deleted by purgeUnusedWriters()");
 
     QVERIFY2(QFile::exists(dbFile), "Database file was not created");
 

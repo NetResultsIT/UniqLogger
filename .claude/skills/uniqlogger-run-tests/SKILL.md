@@ -66,6 +66,15 @@ Run each program from its own folder in the build tree (the tests write their fi
 - Leftover files from a failed run (log files, `.zip`, `.gz` in the test folder) can fail the next run: delete the
   ones the run created, by explicit path.
 
+## 3a. Sanitizers (skill `cpp-diagnostics`)
+- A sanitizer build of the library copies itself into `lib/last_build` like the normal one: build it in a separate
+  worktree, or save `lib/last_build` first and put it back afterwards; the test programs load whichever is there.
+- Qt is not instrumented. ThreadSanitizer then reports objects handed from one thread to another through Qt's event
+  queue (a queued `invokeMethod` functor, a posted event, `deleteLater`) and glibc's internal allocations as races:
+  check that the two accesses are linked by such a hand-off before calling a report a bug, and compare with the
+  unchanged branch. On macOS a TSan run that reported anything ends with an abort (exit 134) after the `Totals:`
+  line; that is not a crash. Dated counts are in `baselines.md`.
+
 ## 4. Timing
 - `TestMessagesCompression` sleeps one second between ten messages and `TestDummyDelete` sleeps a second after
   deleting a logger; `TestRegressionCoverage` waits with `QTest::qWait(100)` for writers to flush and
