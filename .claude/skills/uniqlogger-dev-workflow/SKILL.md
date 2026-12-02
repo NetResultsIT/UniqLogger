@@ -76,9 +76,17 @@ from two threads, and which `config.pri` switches the test needs.
 - Writers are shared: `getFileWriter` returns the existing writer when the base file name matches, so two loggers on
   one path share one writer and one `WriterConfig`. A conflicting config is accepted only when no other logger uses
   the writer; otherwise `ok` is `UnqlErrorWriterConfigIncompatible`.
+- `create*Logger` finds or creates the writer and takes the new logger's reference in one `muxDeviceCounter`
+  section (`priv_get*Writer(..., true)`), so no other thread can change its config or purge it in between. The public
+  `get*Writer` takes no reference: until `addWriterToLogger`, the writer can be reconfigured or purged (documented).
+  `setWriterConfig` runs the assignment on the writer's thread and waits for it (same guard as
+  `RemoteWriter::flush()`), and `get*Writer` calls it while holding `muxDeviceCounter`: code that runs on a writer
+  thread must never take `muxDeviceCounter`, or that call deadlocks.
 - A `Logger` is owned by the caller (`delete` it). Its destructor tells the `UniqLogger`, which lowers the use count.
   At the last detach the writer is not deleted but made dormant (flushed, file closed, timer stopped, rotation
-  state kept) and is reactivated by the next logger; `purgeUnusedWriters()` deletes the dormant ones with
+  state kept) and is reactivated by the next logger. A dormant `FileWriter` writes its whole queue (also the messages
+  of a rotation done by that last write) before closing, then writes nothing until `activateWriter()`: a timer tick
+  still delivered after the deactivation, `flushAllWriters()` or its destructor do not reopen the file; `purgeUnusedWriters()` deletes the dormant ones with
   `deleteLater()`, because the writer and its timer belong to a pool thread.
 - A `Logger` is used from many threads: message streaming (`<<` up to `EOM`) is buffered per calling thread, and a
   `Logger` has its own mutexes for the writer list and the buffers. A `LogWriter` has one `mutex` for its message
@@ -89,8 +97,10 @@ from two threads, and which `config.pri` switches the test needs.
   is doing. Never block the writer thread (no `waitFor*`): connections are started without waiting and finished by
   the socket signals. One bounded exception: `RemoteWriter::finalFlush()` (destructor) waits at most 2 s for a
   connection attempt in progress when messages are queued, so they are not lost; the other writers of that pool
-  thread wait meanwhile. `UniqLogger::muxDeviceCounter` is held while writers are flushed or deactivated, so the lock
-  order is `muxDeviceCounter` first, then the writer's `mutex`. Do not take them in the other order.
+  thread wait meanwhile. `UniqLogger::muxDeviceCounter` is held while writers are flushed, activated or deactivated.
+  `FileWriter::m_writeMutex` (not recursive) guards its file, its rotation state and its dormant flag: its public
+  entry points take it, the functions they call assume it is held. Lock order: `muxDeviceCounter`, then
+  `m_writeMutex`, then the writer's `mutex`. Do not take them in another order.
 - A virtual call in a base destructor runs the base version: a writer subclass that formats messages
   (`RSyslogWriter::getMessage`) writes its last messages in its own destructor (`RemoteWriter::finalFlush`).
 - `pauseLogging` sets a plain `bool` with no lock (as the code is today).

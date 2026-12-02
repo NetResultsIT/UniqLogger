@@ -321,8 +321,8 @@ Logger*
 UniqLogger::createDummyLogger(const QString& logname, const WriterConfig &)
 {
     Logger *l = createLogger(logname);
-    LogWriter &dw = getDummyWriter();
-    this->addWriterToLogger(l, dw);
+    LogWriter *dw = priv_getDummyWriter(true);
+    priv_attachToNewLogger(l, dw);
     return l;
 }
 
@@ -337,8 +337,8 @@ UniqLogger::createDummyLogger(const QString& logname, const WriterConfig &)
 Logger *UniqLogger::createAndroidLogger(const QString& logname, const WriterConfig &wc)
 {
     Logger *l = createLogger(logname);
-    LogWriter &dw = getAndroidWriter(wc);
-    this->addWriterToLogger(l, dw);
+    LogWriter *dw = priv_getAndroidWriter(wc, true);
+    priv_attachToNewLogger(l, dw);
     return l;
 }
 #endif
@@ -362,15 +362,15 @@ UniqLogger::createFileLogger(const QString & i_logname, const QString &i_filenam
     }
 
     Logger *l = createLogger(i_logname);
-    LogWriter &fw = getFileWriter(i_filename, i_wconf, ok);
+    LogWriter *fw = priv_getFileWriter(i_filename, i_wconf, ok, true);
     if (ok != UNQL::UnqlErrorNoError) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = fw.getWriterConfig();
+        WriterConfig wc2 = fw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
         QString msg = QString("Logger %3 failed to open file %4 (errcode %5) with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname).arg(i_filename).arg(ok);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
-        fw.appendMessage(lm);
+        fw->appendMessage(lm);
     }
-    this->addWriterToLogger(l, fw);
+    priv_attachToNewLogger(l, fw);
     return l;
 }
  
@@ -393,15 +393,15 @@ Logger*
 UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, int i_port, const WriterConfig &i_wconf, int &ok)
 {
     Logger *l = createLogger(i_logname);
-    LogWriter &rw = getNetworkWriter(i_ha, i_port, i_wconf, ok);
+    LogWriter *rw = priv_getNetworkWriter(i_ha, i_port, i_wconf, ok, true);
     if (ok != UNQL::UnqlErrorNoError) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = rw.getWriterConfig();
+        WriterConfig wc2 = rw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
         QString msg = QString("Logger %3 tried to open this writer with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
-        rw.appendMessage(lm);
+        rw->appendMessage(lm);
     }
-    this->addWriterToLogger(l, rw);
+    priv_attachToNewLogger(l, rw);
     return l;
 }
 
@@ -435,15 +435,15 @@ Logger*
 UniqLogger::createRSyslogLogger(const QString & i_logname, const QString &i_id, quint8 i_facility, const QString &i_ha, int i_port, const WriterConfig &i_wconf, int &ok)
 {
     Logger *l = createLogger(i_logname);
-    LogWriter &rw = getRSyslogWriter(i_id, i_facility, i_ha, i_port, i_wconf, ok);
+    LogWriter *rw = priv_getRSyslogWriter(i_id, i_facility, i_ha, i_port, i_wconf, ok, true);
     if (ok == UNQL::UnqlErrorWriterConfigIncompatible) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = rw.getWriterConfig();
+        WriterConfig wc2 = rw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
         QString msg = QString("Logger %3 tried to open this writer with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
-        rw.appendMessage(lm);
+        rw->appendMessage(lm);
     }
-    this->addWriterToLogger(l, rw);
+    priv_attachToNewLogger(l, rw);
     return l;
 }
 #endif 
@@ -462,8 +462,8 @@ Logger*
 UniqLogger::createDbLogger(const QString & i_logname, const QString &aDbFileName, const WriterConfig &wc, int &ok)
 {
     Logger *l = createLogger(i_logname);
-    LogWriter &rlog = getDbWriter(aDbFileName, wc, ok);
-    this->addWriterToLogger(l, rlog);
+    LogWriter *rlog = priv_getDbWriter(aDbFileName, wc, ok, true);
+    priv_attachToNewLogger(l, rlog);
     return l;
 }
 #endif
@@ -484,11 +484,44 @@ Logger*
 UniqLogger::createConsoleLogger(const QString &logName, UNQL::ConsoleColorScheme scheme, const WriterConfig &wc)
 {
     Logger *l = createLogger(logName);
-    LogWriter &clog = getConsoleWriter(scheme, wc);
-    this->addWriterToLogger(l, clog);
+    int ok = UNQL::UnqlErrorNoError;
+    LogWriter *clog = priv_getConsoleWriter(scheme, wc, ok, true);
+    priv_attachToNewLogger(l, clog);
     return l;
 }
 
+
+
+/*!
+  \brief starts a newly created writer on a thread of the pool (called without muxDeviceCounter)
+  \param io_writer the writer that was just inserted in m_DevicesMap
+  */
+void
+UniqLogger::priv_startWriter(LogWriter *io_writer)
+{
+    m_pTPool->runObject(io_writer);
+    io_writer->run();
+}
+
+
+/*!
+  \brief attaches a writer to a logger just created by createLogger(), the writer having been obtained with i_attach
+  \param io_logger the new logger
+  \param io_writer the writer whose reference for this logger was already taken by priv_get*Writer()
+  */
+void
+UniqLogger::priv_attachToNewLogger(Logger *io_logger, LogWriter *io_writer)
+{
+    int res = io_logger->addLogDevice(io_writer);
+    if (res == 0) {
+        LogMessage lm (DEF_UNQL_LOG_STR, UNQL::LOG_DBG, QString("Adding logger %1 to this writer").arg(io_logger->getModuleName()), LogMessage::getCurrentTstampString());
+        io_writer->appendMessage(lm);
+    }
+    else {
+        //cannot happen with a new logger: give the reference back
+        this->unregisterWriter(io_writer);
+    }
+}
 
 
 /*!
@@ -498,8 +531,16 @@ UniqLogger::createConsoleLogger(const QString &logName, UNQL::ConsoleColorScheme
   \param wc the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \return the reference to the logger class created
+  \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+        configuration may replace its configuration and purgeUnusedWriters() may delete it. createFileLogger() has no such window.
   */
 LogWriter &UniqLogger::getFileWriter(const QString &i_filename, const WriterConfig &wc, int &ok)
+{
+    return *priv_getFileWriter(i_filename, wc, ok, false);
+}
+
+
+LogWriter *UniqLogger::priv_getFileWriter(const QString &i_filename, const WriterConfig &wc, int &ok, bool i_attach)
 {
     FileWriter *fw = nullptr;
     LogWriter *lw = nullptr;
@@ -526,7 +567,9 @@ LogWriter &UniqLogger::getFileWriter(const QString &i_filename, const WriterConf
                 }
             }
             ULDBG << "Existing Filewriter for " << i_filename << " found! ------------------->><<-------" << fw;
-            return *fw;
+            if (i_attach)
+                priv_registerWriter(fw);
+            return fw;
         }
         fw = nullptr;
     }
@@ -539,13 +582,13 @@ LogWriter &UniqLogger::getFileWriter(const QString &i_filename, const WriterConf
     // so that a concurrent thread calling getFileWriter() for the same filename cannot
     // observe the default basename ("uniqlogfile.txt") and create a duplicate FileWriter.
     fw->setOutputFile(i_filename);
-    priv_registerWriter(fw);
+    // a new writer is active (run() starts its timer), no activateWriter() needed: 2 is its base reference plus the logger's
+    m_DevicesMap.insert(fw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(fw);
-    fw->run();
+    priv_startWriter(fw);
 
-    return *fw;
+    return fw;
 }
 
 
@@ -557,9 +600,18 @@ LogWriter &UniqLogger::getFileWriter(const QString &i_filename, const WriterConf
   \param wc the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \return the pointer to the logger class created or a null pointer if something went wrong
+  \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+        configuration may replace its configuration and purgeUnusedWriters() may delete it. createDbLogger() has no such window.
   */
 LogWriter&
 UniqLogger::getDbWriter(const QString &_filename, const WriterConfig &wc, int &ok)
+{
+    return *priv_getDbWriter(_filename, wc, ok, false);
+}
+
+
+LogWriter*
+UniqLogger::priv_getDbWriter(const QString &_filename, const WriterConfig &wc, int &ok, bool i_attach)
 {
     DbWriter *dw = nullptr;
     LogWriter *lw = nullptr;
@@ -585,7 +637,9 @@ UniqLogger::getDbWriter(const QString &_filename, const WriterConfig &wc, int &o
                 }
             }
 
-            return *dw;
+            if (i_attach)
+                priv_registerWriter(dw);
+            return dw;
         }
         dw = nullptr;
     }
@@ -594,13 +648,12 @@ UniqLogger::getDbWriter(const QString &_filename, const WriterConfig &wc, int &o
 
     ULDBG << "Dbwriter for file "<< _filename <<" not found, creating one " << dw;
 
-    priv_registerWriter(dw);
+    m_DevicesMap.insert(dw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(dw);
-    dw->run();
+    priv_startWriter(dw);
 
-    return *dw;
+    return dw;
 }
 #endif
 
@@ -614,8 +667,16 @@ UniqLogger::getDbWriter(const QString &_filename, const WriterConfig &wc, int &o
   \param wc the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \return a reference to the logwriter class created
+  \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+        configuration may replace its configuration and purgeUnusedWriters() may delete it. createNetworkLogger() has no such window.
   */
 LogWriter &UniqLogger::getNetworkWriter(const QString & i_ha, int i_port, const WriterConfig &wc, int &ok)
+{
+    return *priv_getNetworkWriter(i_ha, i_port, wc, ok, false);
+}
+
+
+LogWriter *UniqLogger::priv_getNetworkWriter(const QString & i_ha, int i_port, const WriterConfig &wc, int &ok, bool i_attach)
 {
     RemoteWriter *rw = nullptr;
     LogWriter *lw = nullptr;
@@ -640,18 +701,19 @@ LogWriter &UniqLogger::getNetworkWriter(const QString & i_ha, int i_port, const 
                     ok = UNQL::UnqlErrorWriterConfigIncompatible;
                 }
             }
-            return *rw;
+            if (i_attach)
+                priv_registerWriter(rw);
+            return rw;
         }
     }
 
     rw = new RemoteWriter(i_ha, static_cast<quint16>(i_port), wc);
-    priv_registerWriter(rw);
+    m_DevicesMap.insert(rw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(rw);
-    rw->run();
+    priv_startWriter(rw);
 
-    return *rw;
+    return rw;
 }
 
 
@@ -670,8 +732,16 @@ LogWriter &UniqLogger::getNetworkWriter(const QString & i_ha, int i_port, const 
         returned anyway and sends a warning message about it. A new writer uses facility 1 (user-level messages); an
         existing writer for the same server keeps the facility it was created with.
   \return a reference to the logwriter class created
+  \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+        configuration may replace its configuration and purgeUnusedWriters() may delete it. createRSyslogLogger() has no such window.
   */
 LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, const QString & i_ha, int i_port, const WriterConfig &wc, int &ok)
+{
+    return *priv_getRSyslogWriter(i_id, i_facility, i_ha, i_port, wc, ok, false);
+}
+
+
+LogWriter *UniqLogger::priv_getRSyslogWriter(const QString &i_id, quint8 i_facility, const QString & i_ha, int i_port, const WriterConfig &wc, int &ok, bool i_attach)
 {
     RSyslogWriter *rw = nullptr;
     LogWriter *lw = nullptr;
@@ -711,22 +781,23 @@ LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, 
                     ok = UNQL::UnqlErrorImpossibleToCreateWriter;
                 rw->appendMessage(facilityWarningShared);
             }
-            return *rw;
+            if (i_attach)
+                priv_registerWriter(rw);
+            return rw;
         }
     }
 
     rw = new RSyslogWriter(i_id, facility, i_ha, static_cast<quint16>(i_port), wc);
-    priv_registerWriter(rw);
+    m_DevicesMap.insert(rw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(rw);
-    rw->run();
+    priv_startWriter(rw);
 
     if (badFacility) {
         ok = UNQL::UnqlErrorImpossibleToCreateWriter;
         rw->appendMessage(facilityWarning);
     }
-    return *rw;
+    return rw;
 }
 #endif
 
@@ -735,12 +806,20 @@ LogWriter &UniqLogger::getRSyslogWriter(const QString &i_id, quint8 i_facility, 
 /*!
   \brief creates a ConsoleWriter with the specified color scheme.
   \note If a console writer with the same color scheme and writer config exists it will be reused.
+  \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+        configuration may replace its configuration and purgeUnusedWriters() may delete it. createConsoleLogger() has no such window.
   \param i_colorScheme The color scheme which this logger will use to write messages.
   \param wc the writerConfig class containing confguration options for this writer
   \param ok an output param containing the status code of this operation
   \return A reference to the LogWriter class.
   */
 LogWriter &UniqLogger::getConsoleWriter(UNQL::ConsoleColorScheme i_colorScheme, const WriterConfig &wc, int &ok)
+{
+    return *priv_getConsoleWriter(i_colorScheme, wc, ok, false);
+}
+
+
+LogWriter *UniqLogger::priv_getConsoleWriter(UNQL::ConsoleColorScheme i_colorScheme, const WriterConfig &wc, int &ok, bool i_attach)
 {
     LogWriter *lw;
     ConsoleWriter *cw;
@@ -759,27 +838,30 @@ LogWriter &UniqLogger::getConsoleWriter(UNQL::ConsoleColorScheme i_colorScheme, 
                 if (refcount == 1) {
                     cw->setWriterConfig(wc);
                     ok = UNQL::UnqlErrorNoError;
-                    return *cw;
+                    if (i_attach)
+                        priv_registerWriter(cw);
+                    return cw;
                 } else {
                     ULDBG << "WriterConfigs are incompatible for console writers";
                     continue; //there could be another consolewriter with same color but compatible config
                 }
             }
             ULDBG << "Existing matching ConsoleWriter found! ------------------->><<-------" << cw;
-            return *cw;
+            if (i_attach)
+                priv_registerWriter(cw);
+            return cw;
         }
         cw = nullptr;
     }
 
     cw = new ConsoleWriter(wc);
-    priv_registerWriter(cw);
     cw->setColorScheme(i_colorScheme);
+    m_DevicesMap.insert(cw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(cw);
-    cw->run();
+    priv_startWriter(cw);
 
-    return *cw;
+    return cw;
 }
 
 
@@ -787,26 +869,36 @@ LogWriter &UniqLogger::getConsoleWriter(UNQL::ConsoleColorScheme i_colorScheme, 
 /*!
  * \brief UniqLogger::getDummyWriter
  * \return
+ * \note the writer is not reserved until a logger uses it: until addWriterToLogger(), purgeUnusedWriters() may delete it.
+ *       createDummyLogger() has no such window.
  */
 LogWriter&
 UniqLogger::getDummyWriter()
+{
+    return *priv_getDummyWriter(false);
+}
+
+
+LogWriter*
+UniqLogger::priv_getDummyWriter(bool i_attach)
 {
     QMutexLocker ml(&muxDeviceCounter);
     LogWriterUsageMapType::Iterator it;
     for (it = m_DevicesMap.begin(); it != m_DevicesMap.end(); ++it) {
         DummyWriter *dw = dynamic_cast<DummyWriter*>(it.key());
         if (dw) {
-            return *dw;
+            if (i_attach)
+                priv_registerWriter(dw);
+            return dw;
         }
     }
 
     DummyWriter* dw = new DummyWriter();
-    priv_registerWriter(dw);
+    m_DevicesMap.insert(dw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(dw);
-    dw->run();
-    return *dw;
+    priv_startWriter(dw);
+    return dw;
 }
 
 
@@ -815,9 +907,17 @@ UniqLogger::getDummyWriter()
  * \brief UniqLogger::getAndroidWriter Creates a writer that will log to logcat on Android devices
  * \param wc the configuration for this writer
  * \note: only \em "common" part of WriterConfig will be taken into accoutn
+ * \note the writer is not reserved until a logger uses it: until addWriterToLogger(), another call with a different
+ *       configuration may replace its configuration and purgeUnusedWriters() may delete it. createAndroidLogger() has no such window.
  * \return the reference to the newly created logger
  */
 LogWriter &UniqLogger::getAndroidWriter(const WriterConfig &wc)
+{
+    return *priv_getAndroidWriter(wc, false);
+}
+
+
+LogWriter *UniqLogger::priv_getAndroidWriter(const WriterConfig &wc, bool i_attach)
 {
     QMutexLocker ml(&muxDeviceCounter);
     LogWriterUsageMapType::Iterator it;
@@ -832,18 +932,19 @@ LogWriter &UniqLogger::getAndroidWriter(const WriterConfig &wc)
                     ULDBG << "WriterConfigs are incompatible for Android writers";
                 }
             }
-            return *aw;
+            if (i_attach)
+                priv_registerWriter(aw);
+            return aw;
         }
     }
 
     AndroidWriter* aw = new AndroidWriter(wc);
-    priv_registerWriter(aw);
+    m_DevicesMap.insert(aw, i_attach ? 2 : 1);
     ml.unlock();
 
-    m_pTPool->runObject(aw);
-    aw->run();
+    priv_startWriter(aw);
 
-    return *aw;
+    return aw;
 }
 #endif
 

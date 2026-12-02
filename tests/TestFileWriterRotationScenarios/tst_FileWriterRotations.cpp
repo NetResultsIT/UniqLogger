@@ -1411,6 +1411,154 @@ void FileWriterRotations::testRotateForStrictNumbersZipCompressed()
 }
 
 
+//Leaves the test object active and closed, with an empty queue and the default configuration, even when a QVERIFY fails
+#define DORMANT_TEST_GUARD() \
+    struct StateGuard { \
+        FileWriterRotations *w; \
+        ~StateGuard() { \
+            w->activateWriter(); \
+            w->stopLogging(); \
+            w->priv_stopLogTimer(); \
+            { QMutexLocker ml(&w->mutex); w->m_logMessageList.clear(); } \
+            w->m_Config = WriterConfig(); \
+        } \
+    } stateGuard = { this }
+
+
+static QString readWholeFile(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    return QString::fromUtf8(f.readAll());
+}
+
+
+void FileWriterRotations::testDormantWriterIsNotReopenedByTimerTick()
+{
+    DORMANT_TEST_GUARD();
+    m_Config.writeIdleMark = true;
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/dormant.txt";
+    setOutputFile(path);
+    appendMessage(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "before", LogMessage::getCurrentTstampString()));
+    writeToDevice();
+    deactivateWriter();
+    QVERIFY(!isLogFileOpen());
+    const qint64 sizeWhenDormant = QFileInfo(path).size();
+
+    //the timer tick that is still delivered after the deactivation
+    priv_writeToDevice();
+    QVERIFY2(!isLogFileOpen(), "a timer tick reopened the file of a dormant writer");
+    QCOMPARE(QFileInfo(path).size(), sizeWhenDormant);
+
+    activateWriter();
+    appendMessage(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "after", LogMessage::getCurrentTstampString()));
+    writeToDevice();
+    const QString content = readWholeFile(path);
+    QVERIFY(content.contains("before"));
+    QVERIFY(content.contains("after"));
+}
+
+
+void FileWriterRotations::testFinalRotationMessagesWrittenBeforeDormant()
+{
+    DORMANT_TEST_GUARD();
+    m_Config.rotationPolicy = UNQL::StrictRotation;
+    m_Config.maxFileSize = 1;
+    m_Config.maxFileNum = 3;
+    m_Config.compressionAlgo = 0;
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/rot.txt";
+    writeToFile(path, 2); //the file is opened in append mode: the first write rotates it
+    setOutputFile(path);
+    appendMessage(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "last", LogMessage::getCurrentTstampString()));
+    deactivateWriter(); //its final write rotates: rot.txt -> rot-1.txt and a new rot.txt is opened
+
+    QVERIFY(!isLogFileOpen());
+    QVERIFY2(QFileInfo(QDir::currentPath() + "/" + m_currentSubFolder + "/rot-1.txt").isFile(), "the file was not rotated");
+    QVERIFY(QFileInfo(path).isFile());
+    QVERIFY2(readWholeFile(path).contains("Opened logfile"), "the messages of the rotation done by the last write were lost");
+
+    //what flushAllWriters() and ~FileWriter do on a dormant writer
+    const qint64 sizeWhenDormant = QFileInfo(path).size();
+    writeToDevice();
+    QVERIFY2(!isLogFileOpen(), "a flush reopened the file of a dormant writer");
+    QCOMPARE(QFileInfo(path).size(), sizeWhenDormant);
+}
+
+
+void FileWriterRotations::testSetWriterConfigRunsOnWriterThread()
+{
+    WriterConfig cfgA;
+    cfgA.writerFlushSecs = 5;
+    WriterConfig cfgB;
+    cfgB.writerFlushSecs = 7;
+    QVERIFY(!cfgA.neededSanitizing());
+    QVERIFY(!cfgB.neededSanitizing());
+    QVERIFY(cfgA != cfgB);
+    const QString folder = QDir::currentPath() + "/" + m_currentSubFolder + "/";
+
+    //a writer on a running thread: the call waits until the writer thread applies the configuration
+    {
+        FileWriter *w = new FileWriter(cfgA);
+        w->setOutputFile(folder + "thr.txt");
+        QThread th;
+        connect(&th, &QThread::finished, w, &QObject::deleteLater);
+        w->moveToThread(&th);
+        th.start();
+
+        QSemaphore parked, gate;
+        QMetaObject::invokeMethod(w, [&]() { parked.release(); gate.acquire(); }, Qt::QueuedConnection);
+        parked.acquire();
+
+        std::atomic<bool> returned(false);
+        std::thread t([&]() { w->setWriterConfig(cfgB); returned = true; });
+        QTest::qWait(300);
+        const bool returnedWhileParked = returned.load();
+        const bool stillA = (w->getWriterConfig() == cfgA);
+        gate.release(); //let the writer thread go, whatever the checks below say
+        t.join();
+        th.quit();
+        QVERIFY(th.wait(5000));
+        QVERIFY2(!returnedWhileParked, "setWriterConfig returned although the writer thread was busy");
+        QVERIFY(stillA);
+        QVERIFY(returned.load());
+        //the writer was deleted on its own thread when it finished: nothing to inspect, the config check follows in a fresh run
+    }
+
+    //the same, checking the configuration after the call
+    {
+        FileWriter *w = new FileWriter(cfgA);
+        w->setOutputFile(folder + "thr2.txt");
+        QThread th;
+        connect(&th, &QThread::finished, w, &QObject::deleteLater);
+        w->moveToThread(&th);
+        th.start();
+        w->setWriterConfig(cfgB);
+        QVERIFY(w->getWriterConfig() == cfgB);
+        th.quit();
+        QVERIFY(th.wait(5000));
+    }
+
+    //a writer on the calling thread: no wait
+    {
+        FileWriter w(cfgA);
+        w.setOutputFile(folder + "main.txt");
+        w.setWriterConfig(cfgB);
+        QVERIFY(w.getWriterConfig() == cfgB);
+    }
+
+    //a writer moved to a thread that was never started: no wait
+    {
+        QThread th;
+        FileWriter *w = new FileWriter(cfgA);
+        w->setOutputFile(folder + "idle.txt");
+        w->moveToThread(&th);
+        w->setWriterConfig(cfgB);
+        QVERIFY(w->getWriterConfig() == cfgB);
+        delete w;
+    }
+}
+
 
 
 QTEST_GUILESS_MAIN(FileWriterRotations)
