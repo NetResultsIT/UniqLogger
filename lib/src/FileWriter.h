@@ -48,6 +48,10 @@ private:
         writeToDevice() does nothing, so that a timer tick or a flush cannot reopen it. Guarded by m_writeMutex. */
     bool m_isDormant;
 
+    /*! True from the first failed write of a series to the first complete write after it: the failure is reported once
+        and the "Opened logfile" lines of the reopen retries are not queued again. Guarded by m_writeMutex. */
+    bool m_writeFailing;
+
 protected:
     //Testing functions
     QQueue<QString> m_lastUsedFilenames;
@@ -66,6 +70,7 @@ private:
     QString calculatePreviousLogFileName(int index);
     QDateTime getCurrentDateTime() const;
     void changeOutputFile(const QString&);
+    bool logFileWasReplaced() const;
     int secsPassedSinceTimeRotationWasNeeded();
     QString compressIfNeeded( const QString& i_toCompressFilename );
     QString removeLogPath(const QString &);
@@ -73,6 +78,9 @@ private:
     void priv_closeFile();
 
 protected:
+    /*! \brief Writes one batch of messages (all the queued ones) on the log file with one call; returns the number of bytes
+        written, -1 on error. Virtual so that a test can make the write fail. */
+    virtual qint64 writeBytesToLogFile(const QByteArray &i_data);
     /*! \brief Writes the queued messages on the log file, then rotates the files if needed; it does nothing on a dormant writer. */
     void writeToDevice();
     LogFileInfo calculateLogFilePattern(const QString &filename);

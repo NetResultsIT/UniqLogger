@@ -14,6 +14,13 @@ public:
     void cleanupFiles(QStringList);
     void runCompressionFailure(int compressionAlg, UNQL::FileRotationNamingPolicyType policy, bool blockAllArchives);
 
+protected:
+    //test control of the write of a batch of messages: m_failWrites makes it fail without writing; m_partialWriteBytes >= 0
+    //writes only that many bytes (one time) and reports them
+    qint64 writeBytesToLogFile(const QByteArray &i_data) override;
+    bool m_failWrites = false;
+    int m_partialWriteBytes = -1;
+
 signals:
 
 public slots:
@@ -102,6 +109,11 @@ private slots: //switch to public to ignore some
     void testDormantWriterIsNotReopenedByTimerTick();
     void testFinalRotationMessagesWrittenBeforeDormant();
     void testSetWriterConfigRunsOnWriterThread();
+
+    //a failed write keeps the messages and closes the file; they are written when the file can be written again
+    void testWriteFailureKeepsMessages();
+    void testPartialWriteRewritesMessage();
+    void testRepeatedWriteFailuresReportOnce();
 };
 
 #endif // TST_FILEWRITERROTATIONS_H

@@ -1561,6 +1561,144 @@ void FileWriterRotations::testSetWriterConfigRunsOnWriterThread()
 
 
 
+qint64 FileWriterRotations::writeBytesToLogFile(const QByteArray &i_data)
+{
+    if (m_failWrites)
+        return -1;
+    if (m_partialWriteBytes >= 0) {
+        const int n = qMin(m_partialWriteBytes, int(i_data.size()));
+        m_partialWriteBytes = -1;
+        FileWriter::writeBytesToLogFile(i_data.left(n));
+        return n;
+    }
+    return FileWriter::writeBytesToLogFile(i_data);
+}
+
+
+static QStringList fileLines(const QString &path)
+{
+    QStringList lines = readWholeFile(path).split('\n');
+    for (QString &l : lines)
+        if (l.endsWith('\r'))
+            l.chop(1);
+    return lines;
+}
+
+//the index of the first line that ends with i_text (the lines start with the time stamp and the logger name), -1 if none
+static int lineIndex(const QStringList &i_lines, const QString &i_text)
+{
+    for (int i = 0; i < i_lines.size(); ++i)
+        if (i_lines.at(i).endsWith(i_text))
+            return i;
+    return -1;
+}
+
+static int lineCount(const QStringList &i_lines, const QString &i_text)
+{
+    int n = 0;
+    for (const QString &l : i_lines)
+        if (l.endsWith(i_text))
+            ++n;
+    return n;
+}
+
+static LogMessage testMsg(const QString &i_text, UNQL::LogMessagePriorityType i_prio = UNQL::LOG_INFO)
+{
+    return LogMessage(DEF_UNQL_LOG_STR, i_prio, i_text, LogMessage::getCurrentTstampString());
+}
+
+
+void FileWriterRotations::testWriteFailureKeepsMessages()
+{
+    DORMANT_TEST_GUARD();
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/failing.txt";
+    setOutputFile(path);
+    appendMessage(testMsg("a"));
+    writeToDevice();
+    QVERIFY(lineIndex(fileLines(path), "a") >= 0);
+
+    m_failWrites = true;
+    appendMessage(testMsg("b"));
+    appendMessage(testMsg("c"));
+    writeToDevice();
+    QStringList lines = fileLines(path);
+    QVERIFY(lineIndex(lines, "b") < 0);
+    QVERIFY(lineIndex(lines, "c") < 0);
+    QVERIFY2(!isLogFileOpen(), "the file stays open after a failed write");
+
+    m_failWrites = false;
+    writeToDevice();
+    appendMessage(testMsg("d"));
+    writeToDevice(); //the lines about the failure and the recovery are queued after b and c
+    lines = fileLines(path);
+    QCOMPARE(lineCount(lines, "b"), 1);
+    QCOMPARE(lineCount(lines, "c"), 1);
+    QVERIFY(lineIndex(lines, "a") < lineIndex(lines, "b"));
+    QVERIFY(lineIndex(lines, "b") < lineIndex(lines, "c"));
+    const QString content = readWholeFile(path);
+    QCOMPARE(content.count("Cannot write to logfile"), 1);
+    QCOMPARE(content.count("Writing to logfile"), 1);
+    QVERIFY(content.contains("again"));
+}
+
+
+void FileWriterRotations::testPartialWriteRewritesMessage()
+{
+    DORMANT_TEST_GUARD();
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/partial.txt";
+    setOutputFile(path);
+    appendMessage(testMsg("a"));
+    writeToDevice();
+
+    const LogMessage whole = testMsg("bbbb");
+    const QString wholeText = whole.message();
+    //the write ends inside the message, after "bb"
+    m_partialWriteBytes = (wholeText + "\n").toUtf8().size() - 3;
+    appendMessage(whole);
+    appendMessage(testMsg("c"));
+    writeToDevice();
+    QVERIFY(!isLogFileOpen());
+    QVERIFY(lineIndex(fileLines(path), "c") < 0);
+
+    writeToDevice();
+    appendMessage(testMsg("d"));
+    writeToDevice();
+    const QStringList lines = fileLines(path);
+    //the part stays in the file, then the whole message follows on the same line
+    const QString content = readWholeFile(path);
+    QCOMPARE(content.count(wholeText), 1);
+    QVERIFY(content.contains(wholeText.left(wholeText.size() - 2) + wholeText));
+    QCOMPARE(lineCount(lines, "c"), 1);
+    QCOMPARE(lineCount(lines, "a"), 1);
+    QVERIFY(lineIndex(lines, "a") < lineIndex(lines, "bbbb"));
+    QVERIFY(lineIndex(lines, "bbbb") < lineIndex(lines, "c"));
+}
+
+
+void FileWriterRotations::testRepeatedWriteFailuresReportOnce()
+{
+    DORMANT_TEST_GUARD();
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/repeat.txt";
+    setOutputFile(path);
+    appendMessage(testMsg("a"));
+    writeToDevice();
+
+    m_failWrites = true;
+    appendMessage(testMsg("b"));
+    for (int i = 0; i < 5; ++i)
+        writeToDevice();
+    m_failWrites = false;
+    writeToDevice();
+    appendMessage(testMsg("d"));
+    writeToDevice();
+    const QString content = readWholeFile(path);
+    QCOMPARE(content.count("Cannot write to logfile"), 1);
+    QCOMPARE(content.count("Opened logfile"), 1);
+    QCOMPARE(content.count("Cannot open logfile"), 0);
+    QCOMPARE(lineCount(fileLines(path), "b"), 1);
+}
+
+
 QTEST_GUILESS_MAIN(FileWriterRotations)
 
 // the pattern "moc_*" is for when Q_OBJECT macro in a .h file (and included by Makefile)

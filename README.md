@@ -78,10 +78,41 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
   and for 70 s, no message was lost and logging did not block.
 - Checked with a share on the same machine (`\\localhost`, Windows 11, Qt 6.8.6). Not checked: a share on another
   machine, other SMB servers (Samba, NAS devices), other clients writing the same file, longer interruptions.
-- Known limitation, on every platform: the file writer does not check the result of a write. If a write fails (the
-  file can no longer be reached, the disk is full), the messages of that write are lost without any report, and the
-  writer keeps writing to the same open file, so nothing is logged until it reopens the file (for example when a
-  logger is created again after the last one using that file was deleted, or at the next start).
+- See "When the log file cannot be written" below for what happens when the share stays unreachable.
+
+### When the log file cannot be written
+
+- A write that fails (disk full, quota, a network share or removable disk that is gone, an I/O error) loses nothing:
+  the messages that were not written stay queued, the file is closed, and the writer opens it again at its next flush
+  (every `writerFlushSecs`, default 5 s) and writes them, in order. Since 1.4.0; before, they were lost without a
+  report and a broken file stayed open.
+- The log gets one `CRITICAL` line "Cannot write to logfile ..." at the first failure and one line "Writing to logfile
+  ... again" when writing works again. A message written only in part when the failure happened is written again
+  whole, so a cut copy of it can appear before the complete one.
+- A file that cannot be opened at all (a missing folder, no permission, a read-only file system) is retried at every
+  flush in the same way, with one `CRITICAL` line.
+- While the file cannot be written, the queued messages stay in memory: about 1 KB per message of 100 to 120
+  characters (measured on macOS, 64-bit).
+
+### Log files removed, renamed or rotated by other tools (Linux, macOS)
+
+- Since 1.4.0, if the log file is removed or renamed while the logger has it open (an administrator removing it to free
+  space, a cleanup script, `logrotate` without `copytruncate`), the writer notices at its next flush and creates the file
+  again at its name, with an INFO line "Log file ... was removed or replaced". Before, it kept writing into the removed or
+  renamed file: nothing could be read, and the space of a removed file was not freed until the program stopped.
+- `logrotate` with `copytruncate` works: the file is cut in place and the next lines are written from its start.
+- `logrotate` and the writer's own rotation (`maxFileSize`, `timeRotationPolicy`) should not both rotate the same files.
+- On Windows another process cannot remove or rename the file while it is open.
+
+### Log files on NFS (Linux)
+
+- With a `hard` NFS mount (the default), a write to an unreachable server does not fail: it waits until the server is
+  back. The writer holds the lock of its message queue while it writes, so every thread that logs to a logger using that
+  writer (`log()`, `<<`, `flush()`) waits too: the application stops while the server is unreachable.
+- With a `soft` mount the write fails after the mount's timeout and the file writer keeps the messages and retries, as
+  above; `soft` mounts can lose data of other programs, see `nfs(5)`.
+- Keep log files on a local disk where possible. This is read from the code and from how NFS works; it was not tested
+  with an NFS server.
 
 ### Text encoding
 
