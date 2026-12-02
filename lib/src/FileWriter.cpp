@@ -101,6 +101,7 @@ FileWriter::FileWriter(const WriterConfig &wc)
     , m_rotationCurFileNumber(0)
     , m_isDormant(false)
     , m_writeFailing(false)
+    , m_queueReachedLimit(false)
 {
     m_logfileBaseName = "uniqlogfile.txt";
     m_lastWrittenDateTime = QDateTime::currentDateTime();
@@ -510,6 +511,11 @@ FileWriter::priv_writeLocked()
 
     bool writeFailed = false;
     mutex.lock();
+    //a full queue (WriterConfig::maxMessageNum) means appendMessage() drops the oldest messages: reported in the log
+    //after the next complete write, once per series
+    if (m_Config.maxMessageNum > 0 && m_logMessageList.count() >= m_Config.maxMessageNum)
+        m_queueReachedLimit = true;
+
     if (m_LogFile.isOpen()) //it could not be opened (see changeOutputFile()): the messages stay queued
     {
         const QString terminator =
@@ -533,6 +539,13 @@ FileWriter::priv_writeLocked()
             if (m_writeFailing) {
                 m_writeFailing = false;
                 m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Writing to logfile " + m_LogFile.fileName() + " again", LogMessage::getCurrentTstampString()));
+            }
+            if (m_queueReachedLimit) {
+                m_queueReachedLimit = false;
+                m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING,
+                    QString("The queue of messages to write reached its limit of %1 (WriterConfig::maxMessageNum): "
+                            "when it is full, the oldest messages are dropped").arg(m_Config.maxMessageNum),
+                    LogMessage::getCurrentTstampString()));
             }
             writtenbytes = int(written);
         }

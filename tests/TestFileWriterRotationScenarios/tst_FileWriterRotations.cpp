@@ -1699,6 +1699,62 @@ void FileWriterRotations::testRepeatedWriteFailuresReportOnce()
 }
 
 
+void FileWriterRotations::testQueueLimitWhileWriteFails()
+{
+    DORMANT_TEST_GUARD();
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/queuelimit.txt";
+    setOutputFile(path);
+    appendMessage(testMsg("start"));
+    writeToDevice();
+
+    setMaximumAllowedMessages(5);
+    m_failWrites = true;
+    for (int i = 0; i < 10; ++i)
+        appendMessage(testMsg(QString("m%1").arg(i)));  //m0..m4 are dropped: the queue keeps m5..m9
+    writeToDevice();                                    //fails; the writer queues its CRITICAL line (6 messages)
+    appendMessage(testMsg("m10"));                      //the queue is full: m5 is dropped
+    m_failWrites = false;
+    writeToDevice();
+    appendMessage(testMsg("end"));
+    writeToDevice();                                    //writes the lines about the recovery and the full queue
+    setMaximumAllowedMessages(WriterConfig().maxMessageNum);
+
+    const QStringList lines = fileLines(path);
+    for (int i = 0; i <= 5; ++i)
+        QVERIFY2(lineIndex(lines, QString("m%1").arg(i)) < 0, qPrintable(QString("m%1 should have been dropped").arg(i)));
+    for (int i = 6; i <= 10; ++i)
+        QCOMPARE(lineCount(lines, QString("m%1").arg(i)), 1);
+    QVERIFY(lineIndex(lines, "m6") < lineIndex(lines, "m10"));
+    const QString content = readWholeFile(path);
+    QCOMPARE(content.count("reached its limit of 5"), 1);
+    QCOMPARE(content.count("Cannot write to logfile"), 1);
+}
+
+
+void FileWriterRotations::testUnlimitedQueueWhenMaxMessageNumIsZero()
+{
+    DORMANT_TEST_GUARD();
+    const QString path = QDir::currentPath() + "/" + m_currentSubFolder + "/queueunlimited.txt";
+    setOutputFile(path);
+    appendMessage(testMsg("start"));
+    writeToDevice();
+
+    setMaximumAllowedMessages(0);
+    m_failWrites = true;
+    for (int i = 0; i < 20; ++i)
+        appendMessage(testMsg(QString("u%1").arg(i, 2, 10, QChar('0'))));
+    writeToDevice();
+    m_failWrites = false;
+    writeToDevice();
+    setMaximumAllowedMessages(WriterConfig().maxMessageNum);
+
+    const QStringList lines = fileLines(path);
+    for (int i = 0; i < 20; ++i)
+        QCOMPARE(lineCount(lines, QString("u%1").arg(i, 2, 10, QChar('0'))), 1);
+    QCOMPARE(readWholeFile(path).count("reached its limit"), 0);
+}
+
+
 QTEST_GUILESS_MAIN(FileWriterRotations)
 
 // the pattern "moc_*" is for when Q_OBJECT macro in a .h file (and included by Makefile)

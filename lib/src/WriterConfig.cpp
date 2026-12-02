@@ -11,7 +11,7 @@
  ******************/
 
 WriterConfig::WriterConfig()
-    : maxMessageNum      ( 0 )                        // unlimited
+    : maxMessageNum      ( 100000 )                   // about 100 MB while a writer cannot write; 0 = unlimited
     , writerFlushSecs    ( 5 )                        // each writer will flush data every 5 seconds
     , writeIdleMark      ( false )                    // If no messages are to be written, write a MARK string to show writer is alive
     , compressMessages   ( false )                    // No compression of messages

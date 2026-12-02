@@ -82,17 +82,20 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
 
 ### When the log file cannot be written
 
-- A write that fails (disk full, quota, a network share or removable disk that is gone, an I/O error) loses nothing:
-  the messages that were not written stay queued, the file is closed, and the writer opens it again at its next flush
-  (every `writerFlushSecs`, default 5 s) and writes them, in order. Since 1.4.0; before, they were lost without a
-  report and a broken file stayed open.
+- When a write fails (disk full, quota, a network share or removable disk that is gone, an I/O error), the messages
+  that were not written stay queued, the file is closed, and the writer opens it again at its next flush (every
+  `writerFlushSecs`, default 5 s) and writes them, in order. Since 1.4.0; before, they were lost without a report and a
+  broken file stayed open.
 - The log gets one `CRITICAL` line "Cannot write to logfile ..." at the first failure and one line "Writing to logfile
   ... again" when writing works again. A message written only in part when the failure happened is written again
   whole, so a cut copy of it can appear before the complete one.
 - A file that cannot be opened at all (a missing folder, no permission, a read-only file system) is retried at every
   flush in the same way, with one `CRITICAL` line.
 - While the file cannot be written, the queued messages stay in memory: about 1 KB per message of 100 to 120
-  characters (measured on macOS, 64-bit).
+  characters (measured on macOS, 64-bit). A writer holds at most `WriterConfig::maxMessageNum` messages, default
+  100000 (about 100 MB): when the queue is full the oldest messages are dropped, and the file writer writes one
+  `WARNING` line about it after its next complete write. `maxMessageNum = 0` means no limit. Before 1.4.0 the default
+  was 0, so a writer that could not write (also a network writer whose server is down) kept every message in memory.
 
 ### Log files removed, renamed or rotated by other tools (Linux, macOS)
 

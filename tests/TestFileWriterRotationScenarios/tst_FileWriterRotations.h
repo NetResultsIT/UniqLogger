@@ -114,6 +114,9 @@ private slots: //switch to public to ignore some
     void testWriteFailureKeepsMessages();
     void testPartialWriteRewritesMessage();
     void testRepeatedWriteFailuresReportOnce();
+    //WriterConfig::maxMessageNum bounds the messages kept while the file cannot be written; 0 keeps them all
+    void testQueueLimitWhileWriteFails();
+    void testUnlimitedQueueWhenMaxMessageNumIsZero();
 };
 
 #endif // TST_FILEWRITERROTATIONS_H

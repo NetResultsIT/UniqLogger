@@ -52,6 +52,10 @@ private:
         and the "Opened logfile" lines of the reopen retries are not queued again. Guarded by m_writeMutex. */
     bool m_writeFailing;
 
+    /*! True when a flush found the queue at its limit (WriterConfig::maxMessageNum): appendMessage() drops the oldest
+        messages. Reported with one line after the next complete write. Guarded by m_writeMutex. */
+    bool m_queueReachedLimit;
+
 protected:
     //Testing functions
     QQueue<QString> m_lastUsedFilenames;
