@@ -48,6 +48,21 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
 - **Resource Reclamation (`purgeUnusedWriters`)**: If an application creates loggers with dynamic, non-reusable file paths and wants to reclaim memory from dormant writers, it can call `UniqLogger::purgeUnusedWriters()`. Active writers with attached loggers are untouched.
 - **Flushing Writers (`flushAllWriters`)**: Calling `UniqLogger::flushAllWriters()` synchronously requests all registered writers to flush any queued messages. A network writer does not wait for its connection to the server: messages queued before the connection is up are sent when it is.
 
+### Log files on network shares (Windows)
+
+- A UNC path (`\\server\share\app.log` or `//server/share/app.log`) works like a local path, rotation and the
+  removal of old files included.
+- Two `UniqLogger` instances or two processes writing the same file keep all their lines: each message is written at
+  the current end of the file.
+- If the connection to the share drops, Windows keeps the open file and reconnects it: with the share removed for 5 s
+  and for 70 s, no message was lost and logging did not block.
+- Checked with a share on the same machine (`\\localhost`, Windows 11, Qt 6.8.6). Not checked: a share on another
+  machine, other SMB servers (Samba, NAS devices), other clients writing the same file, longer interruptions.
+- Known limitation, on every platform: the file writer does not check the result of a write. If a write fails (the
+  file can no longer be reached, the disk is full), the messages of that write are lost without any report, and the
+  writer keeps writing to the same open file, so nothing is logged until it reopens the file (for example when a
+  logger is created again after the last one using that file was deleted, or at the next start).
+
 ### Text encoding
 
 Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QString` arguments use `qUtf8Printable()`, not `qPrintable()` or `toLatin1()`.

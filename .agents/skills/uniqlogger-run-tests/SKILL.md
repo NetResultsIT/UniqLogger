@@ -44,6 +44,13 @@ Run each program from its own folder in the build tree (the tests write their fi
     `FileWriter.h` (`TestFileWriterRotationScenarios` subclasses `FileWriter`);
   - the library's multi-line messages (the writer configuration) have bare `\n` inside them: on Windows only the
     message terminators are `\r\n`.
+- Windows network share (manual check, after a change of how `FileWriter` opens or writes its file): run the test
+  programs from a folder on a share (`pushd \\localhost\C$\<folder>` maps a drive letter to it; `prlctl exec` runs
+  as SYSTEM and can use the admin share), and give a logger a UNC path. For a connection drop, log one line every
+  100 ms to a file on a temporary share (`net share <name>=<folder> /GRANT:Everyone,FULL`, administrator) while another
+  command removes it (`net share <name> /delete /y`, which closes the open files) and creates it again; then check
+  that every line is in the file, and remove the share. Seen 2026-12-02: a handle opened with `FILE_APPEND_DATA` only
+  is not reconnected (every later write fails with error 59), a handle with ordinary write access is.
 - `TestRegressionCoverage` includes `lib/config.pri`: its network and database cases exist only when the same
   switches (`ENABLE_UNQL_NETLOG`, `ENABLE_UNQL_DBLOG`) were used for the library. A mismatch fails at link time or
   silently drops the cases: compare the number of test functions run with the expected one.
