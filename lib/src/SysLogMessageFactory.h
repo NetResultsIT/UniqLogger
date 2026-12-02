@@ -27,9 +27,9 @@ public:
     explicit SysLogMessageFactory(QObject *parent = nullptr);
     QString generateMessage();
 
-signals:
+Q_SIGNALS:
 
-public slots:
+public Q_SLOTS:
 };
 
 #endif // SYSLOGMESSAGEFACTORY_H

@@ -31,7 +31,7 @@ protected:
 
     void compressMessages();
 
-protected slots:
+protected Q_SLOTS:
     virtual void writeToDevice()=0;
     void priv_writeToDevice();
     void priv_startLogTimer(); // <-- BEWARE this method is called with invokeMethod do NOT change its name

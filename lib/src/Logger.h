@@ -54,6 +54,7 @@ class ULOG_LIB_API Logger: public QObject
     void dispatchMessage(const LogMessage &);
     void dispatchBufferedMessages();
     void priv_log(int loglevel, const QString& message);
+    void priv_appendToStream(const QString &i_text);
     UNQL::LogMessagePriorityType selectCorrectLogLevel(int chosenPriority) const;
     QString prependInstanceTagIfRequired(const QString &message) const;
 
@@ -66,7 +67,7 @@ class ULOG_LIB_API Logger: public QObject
 
     void printAlsoToConsoleIfRequired(const QString &message);
     
-signals:
+Q_SIGNALS:
     void writersToDelete(const QList<LogWriter*>);
 
 protected:
@@ -125,7 +126,7 @@ public:
     //Template functions for containers
     template <typename T>
     Logger& operator<<(const QList<T> &x)  {
-        foreach(T v, x) {
+        for (const T &v : x) {
             *this << v;
         }
         return *this;
@@ -134,7 +135,7 @@ public:
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     template <typename T>
        Logger& operator<<(const QVector<T> &x)  {
-           foreach(T v, x) {
+           for (const T &v : x) {
                *this << v;
            }
            return *this;
@@ -143,7 +144,7 @@ public:
 
     template <typename T>
     Logger& operator<<(const QSet<T> &x)  {
-        foreach(T v, x) {
+        for (const T &v : x) {
             *this << v;
         }
         return *this;
@@ -152,8 +153,8 @@ public:
     template <typename K, typename V>
     Logger& operator<<(const QMap<K, V> &m)  {
         *this << "[";
-        foreach(K mk, m.keys()) {
-            *this << "(" << mk << "->" << m[mk] << ")";
+        for (auto it = m.cbegin(); it != m.cend(); ++it) {
+            *this << "(" << it.key() << "->" << it.value() << ")";
         }
         return *this << "]";
     }
@@ -161,8 +162,8 @@ public:
     template <typename K, typename V>
     Logger& operator<<(const QHash<K, V> &m)  {
         *this << "[";
-        foreach(K mk, m.keys()) {
-            *this << "(" << mk << "->" << m[mk] << ")";
+        for (auto it = m.cbegin(); it != m.cend(); ++it) {
+            *this << "(" << it.key() << "->" << it.value() << ")";
         }
         return *this << "]";
     }

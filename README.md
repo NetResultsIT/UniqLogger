@@ -26,6 +26,13 @@ File writers have the ability to use log-rotation (time and/or size based) and f
 
 Loggers have different levels of logging and you can be set so that a minimum level has to be achieved
 before the actual message gets dispatched to the writers.
+- A message with level `LOG_FORCED` is written whatever the accepted level of the logger, also when logging is turned
+  off with `setVerbosityAcceptedLevel(UNQL::LOG_OFF)`: use it for the lines every log must have (start, version,
+  configuration). It is written with the level name `FORCED`, through `log()` and through `<<`.
+- `LOG_MONITOR` is the level of the messages of `monitor()`; written with `log()` or `<<` it is named `MONITOR`.
+- Before 1.4.0 both were written with the level name `UNKNOWN`.
+- In a streamed message (`<<`), a new level ends the text streamed so far: `logger << "a" << UNQL::LOG_CRITICAL << "b"
+  << UNQL::eom` writes "a" at the earlier level and "b" as `CRITICAL`, each once.
 
 It's also possible to define the timestamp format in order to show milliseconds.
 
@@ -74,6 +81,8 @@ Pass message text to `log("%s", ...)` and to `<< const char*` as UTF-8. For `QSt
 - The console writer uses the local 8-bit encoding: UTF-8 on Unix-like systems (with Qt 5: the encoding of the locale),
   the ANSI code page on Windows, where characters missing from it become `?` or a similar letter (`Ω` becomes `O`).
 - The database writer stores text as before.
+- A message formatted by `log()` is cut after `UNQL_ERRMSG_SIZE - 2` bytes (4998). Since 1.4.0 the cut never splits a
+  UTF-8 character: a character that does not fit is left out whole.
 
 ### Syslog
 

@@ -83,7 +83,7 @@ protected:
     UniqLogger(int nthreads);
     ~UniqLogger();
 
-protected slots:
+protected Q_SLOTS:
     void writerFinished(const QList<LogWriter*> aList);
 
 private:
