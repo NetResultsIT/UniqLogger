@@ -90,6 +90,23 @@ Logger::getVerbosityDefaultLevel() const
 
 
 /*!
+  \brief tells if a message of the given level passes the level filter of this logger and is sent to its writers
+  \param level the level of the message
+  \return true if a message of this level is sent to the writers of this logger: LOG_FORCED always, LOG_OFF never,
+  any other level when it is not above the accepted level
+  Use it to skip building expensive arguments of a message that would be dropped. Console printing
+  (printToStdOut(), printToQDebug()) is not filtered by level.
+  \version 1.4.0
+  */
+bool
+Logger::isLevelEnabled(int level) const
+{
+    return level == UNQL::LOG_FORCED || (level != UNQL::LOG_OFF && level <= m_logVerbosityAcceptedLevel);
+}
+
+
+
+/*!
   \brief sets the verbosity default level of this logger
   \param v the value that must be reached before the actual logging take place
   The default value takes place whenever during the log() function call no level is specified
@@ -498,7 +515,7 @@ Logger::dispatchBufferedMessages()
         s = bos.list().join(m_spacingString);
         printAlsoToConsoleIfRequired(s);
         const int p = bos.priority();
-        if ( (p != UNQL::LOG_OFF && p <= m_logVerbosityAcceptedLevel) || p == UNQL::LOG_FORCED ) {
+        if ( isLevelEnabled(p) ) {
 
             this->priv_log(bos.priority(), s);
         }
@@ -641,10 +658,14 @@ Logger::operator<< ( qint64 d )
     return *this;
 }
 
+/*!
+ * \brief appends a double to the stream buffer of the calling thread
+ * \param d the value, written with 15 significant digits (since 1.4.0; before it was 6)
+ */
 Logger&
 Logger::operator<< ( double d )
 {
-    priv_appendToStream(QString::number(d));
+    priv_appendToStream(QString::number(d, 'g', 15));
     return *this;
 }
 
@@ -666,5 +687,115 @@ Logger&
 Logger::operator<< ( char c )
 {
     priv_appendToStream(QString(QChar(c)));
+    return *this;
+}
+
+/*!
+ * \brief appends a string to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const QString &s )
+{
+    priv_appendToStream(s);
+    return *this;
+}
+
+/*!
+ * \brief appends a string view to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QStringView s )
+{
+    priv_appendToStream(s.toString());
+    return *this;
+}
+
+/*!
+ * \brief appends a Latin-1 string to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QLatin1String s )
+{
+    priv_appendToStream(QString(s));
+    return *this;
+}
+
+/*!
+ * \brief appends a character to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QChar c )
+{
+    priv_appendToStream(QString(c));
+    return *this;
+}
+
+/*!
+ * \brief appends a UTF-16 character to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( char16_t c )
+{
+    priv_appendToStream(QString(QChar(c)));
+    return *this;
+}
+
+/*!
+ * \brief appends a null terminated UTF-16 text to the stream buffer of the calling thread (a null pointer appends an empty string)
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const char16_t *s )
+{
+    priv_appendToStream(s ? QStringView(s).toString() : QString());
+    return *this;
+}
+
+/*!
+ * \brief appends UTF-8 text to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const QByteArray &ba )
+{
+    priv_appendToStream(QString::fromUtf8(ba));
+    return *this;
+}
+
+/*!
+ * \brief appends the address of a pointer, as 0x and hexadecimal digits, to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const void *p )
+{
+    priv_appendToStream("0x" + QString::number(reinterpret_cast<quintptr>(p), 16));
+    return *this;
+}
+
+/*!
+ * \brief appends the address 0x0 of a null pointer to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( std::nullptr_t )
+{
+    priv_appendToStream(QStringLiteral("0x0"));
+    return *this;
+}
+
+/*!
+ * \brief appends a float to the stream buffer of the calling thread, with 6 significant digits
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( float f )
+{
+    priv_appendToStream(QString::number(f, 'g', 6));
     return *this;
 }

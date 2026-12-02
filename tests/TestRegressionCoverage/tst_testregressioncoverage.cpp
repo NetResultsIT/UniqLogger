@@ -20,6 +20,8 @@
 #include <atomic>
 #include <iostream>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -375,6 +377,11 @@ private Q_SLOTS:
     void test_printfMessageCutOnUtf8CharacterBoundary_data();
     void test_printfMessageCutOnUtf8CharacterBoundary();
     void test_streamOperatorsFormatEachType();
+    void test_streamOtherTypesUnchanged();
+    void test_streamPointersPrintAddresses();
+    void test_streamDoublePrecision();
+    void test_streamStringTypes();
+    void test_isLevelEnabled();
     void test_defaultInstanceNameIsUnql();
     void test_instanceTagCanBeEnabledAndDisabled();
     void test_defaultTagOnlyAffectsNewLoggers();
@@ -666,6 +673,212 @@ void TestRegressionCoverage::test_streamOperatorsFormatEachType()
         << "[INFO] 3"
         << "[INFO] [ ( a -> 1 ) ( b -> 2 ) ]"
         << "[INFO] [ ( k -> 9 ) ]";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamOtherTypesUnchanged()
+{
+    const QString fileName = uniqueName("regression_streamother") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamother"), 1);
+    Logger *logger = ul->createFileLogger("StreamOther", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const QDateTime dt = QDateTime::fromSecsSinceEpoch(1577934245);
+    *logger << dt << UNQL::eom;
+    *logger << QStringList{"x"} << UNQL::eom;
+    *logger << QList<QString>{"l1", "l2"} << UNQL::eom;
+    *logger << QMap<QString, QString>{{"k", "v"}} << UNQL::eom;
+    *logger << "literal" << UNQL::eom;
+    *logger << QVariant(QString("var")) << UNQL::eom;
+    *logger << true << UNQL::eom;
+    *logger << 'z' << UNQL::eom;
+    *logger << static_cast<unsigned char>(65) << UNQL::eom;
+    *logger << short(-7) << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamOther");
+    const QStringList expected = QStringList()
+        << "[INFO] " + QVariant(dt).toString()
+        << "[INFO] x"
+        << "[INFO] l1 l2"
+        << "[INFO] [ ( k -> v ) ]"
+        << "[INFO] literal"
+        << "[INFO] var"
+        << "[INFO] true"
+        << "[INFO] z"
+        << "[INFO] 65"
+        << "[INFO] -7";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamPointersPrintAddresses()
+{
+    const QString fileName = uniqueName("regression_streamptr") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamptr"), 1);
+    Logger *logger = ul->createFileLogger("StreamPtr", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    int x = 0;
+    void *p = &x;
+    QObject object;
+    const QObject *o = &object;
+    const uchar *u = reinterpret_cast<const uchar *>(&x);
+    char buf[] = "chars";
+    *logger << p << o << u << static_cast<void *>(nullptr) << buf << UNQL::eom;
+    *logger << nullptr << UNQL::eom;
+    ul->flushAllWriters();
+
+    auto hex = [](const void *v) { return QString::number(reinterpret_cast<quintptr>(v), 16); };
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamPtr");
+    const QStringList expected = QStringList()
+        << "[INFO] 0x" + hex(p) + " 0x" + hex(o) + " 0x" + hex(u) + " 0x0 chars"
+        << "[INFO] 0x0";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamDoublePrecision()
+{
+    const QString fileName = uniqueName("regression_streamdouble") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamdouble"), 1);
+    Logger *logger = ul->createFileLogger("StreamDouble", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    volatile double a = 0.1;
+    volatile double b = 0.2;
+    *logger << 1234567.0 << UNQL::eom;
+    *logger << 3.14159265 << UNQL::eom;
+    *logger << (a + b) << UNQL::eom;
+    *logger << 1e20 << UNQL::eom;
+    *logger << 1.5 << UNQL::eom;
+    *logger << 0.1f << UNQL::eom;
+    *logger << 16777216.0f << UNQL::eom;
+    *logger << qQNaN() << UNQL::eom;
+    *logger << qInf() << UNQL::eom;
+    *logger << -2.5 << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamDouble");
+    const QStringList expected = QStringList()
+        << "[INFO] 1234567" << "[INFO] 3.14159265" << "[INFO] 0.3" << "[INFO] 1e+20" << "[INFO] 1.5"
+        << "[INFO] 0.1" << "[INFO] 1.67772e+07" << "[INFO] nan" << "[INFO] inf" << "[INFO] -2.5";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamStringTypes()
+{
+    const QString fileName = uniqueName("regression_streamstrings") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamstrings"), 1);
+    Logger *logger = ul->createFileLogger("StreamStrings", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    // non-ASCII characters are written as escapes: the test source stays ASCII
+    *logger << QString("q") << QStringView(u"sv") << QLatin1String("l1") << QChar('c')
+            << QByteArray("ba\xC3\xA9") << std::string("ss\xC3\xA9") << std::string_view("sv2")
+            << u"u16\u00e9" << QStringLiteral("lit") << (QString("a") + "b") << u'\u00e9' << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamStrings");
+    const QString e = QString::fromUtf8("\xC3\xA9");
+    const QStringList expected = QStringList()
+        << "[INFO] q sv l1 c ba" + e + " ss" + e + " sv2 u16" + e + " lit ab " + e;
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_isLevelEnabled()
+{
+    const QString fileName = uniqueName("regression_islevel") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_islevel"), 1);
+    Logger *logger = ul->createFileLogger("IsLevel", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_INFO));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_ERROR));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_FATAL));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_FORCED));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_MONITOR));
+    QVERIFY(!logger->isLevelEnabled(UNQL::LOG_DBG));
+    QVERIFY(!logger->isLevelEnabled(UNQL::LOG_OFF));
+
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_OFF);
+    QVERIFY(!logger->isLevelEnabled(UNQL::LOG_INFO));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_FORCED));
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_MONITOR));
+
+    logger->setVerbosityAcceptedLevel(-1000);
+    QVERIFY(logger->isLevelEnabled(UNQL::LOG_FORCED));
+    QVERIFY(!logger->isLevelEnabled(UNQL::LOG_MONITOR));
+    QVERIFY(!logger->isLevelEnabled(UNQL::LOG_INFO));
+
+    // a streamed message is in the file exactly when isLevelEnabled() says so
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+    const int levels[] = { UNQL::LOG_DBG, UNQL::LOG_INFO, UNQL::LOG_FORCED, UNQL::LOG_MONITOR };
+    const char *names[] = { "DEBUG", "INFO", "FORCED", "MONITOR" };
+    QStringList expected;
+    for (int i = 0; i < 4; ++i) {
+        *logger << static_cast<UNQL::LogMessagePriorityType>(levels[i]) << "m" << UNQL::eom;
+        if (logger->isLevelEnabled(levels[i]))
+            expected << QString("[%1] m").arg(names[i]);
+    }
+    QCOMPARE(expected.size(), 3);
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "IsLevel");
     QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
 
     delete logger;

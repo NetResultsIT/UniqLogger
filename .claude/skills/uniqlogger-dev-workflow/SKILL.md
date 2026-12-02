@@ -65,6 +65,12 @@ from two threads, and which `config.pri` switches the test needs.
   `lib/ci/sonar-project.properties` hold older copies; do not treat them as the source of the version.
 - The macOS install name and the Windows DLL name contain the major version: a major bump breaks consumers' link
   step by design.
+- The installed headers must compile in C++14: with Qt 5 the `.pro` does not set C++17, and consumers may use an older
+  standard. A C++17 type (`std::string_view`, `std::optional`) goes only into an inline non-member function behind a
+  `__cplusplus` / `_MSVC_LANG` check, never into an exported member: the symbol would exist only when the library was
+  built with C++17. Check with the Qt 5.12 build (Ubuntu 20.04, GCC 9). Seen 2026-12-02.
+- They must also compile with `QT_NO_KEYWORDS` and `QT_NO_FOREACH` (`Q_SIGNALS`, `Q_SLOTS`, range-for):
+  `TestRegressionCoverage` defines both before its includes.
 
 ## 8. Threading model (what the code shows)
 - `UniqLogger::instance(name, nthreads)` returns one object per name for the process, guarded by a static mutex.

@@ -76,6 +76,32 @@ Run each program from its own folder in the build tree (the tests write their fi
     with a blocking call. `flush()` does not wait for the connection: messages flushed before the writer is connected
     stay queued and are sent when it connects. Use `writerFlushSecs = 1` when the test waits for the text.
 
+## 2a. Android emulator and iOS simulator
+Build the library for the platform first (skill `uniqlogger-build`, `platforms.md`). No tracked build file is changed
+for these runs: everything goes on the qmake command line. Seen working 2026-12-02 with Qt 6.8.6.
+- Common qmake arguments for a test program: `-qtconf $QT_ROOT/<kit>/bin/target_qt.conf`, `CONFIG+=release` (the
+  library build used), and `-after "QT+=gui sql network"` (a Qt Test app needs `gui` on mobile; `sql` and `network`
+  for the database and network switches).
+- Android (`-spec android-clang`, AVD arm64, kit `android_arm64_v8a`; `JAVA_HOME` = a JDK 17, `ANDROID_SDK_ROOT`,
+  `ANDROID_NDK_ROOT`): `LIBS+=-L<folder with a libUniqLogger.so link to lib/last_build/libUniqLogger_arm64-v8a.so>`,
+  `ANDROID_EXTRA_LIBS+=` that library plus `libssl_3.so` and `libcrypto_3.so` of KDAB's android_openssl (TLS tests);
+  `make`, `make INSTALL_ROOT=$PWD/android-build install`, then `androiddeployqt --input
+  android-<Name>-deployment-settings.json --output $PWD/android-build --android-platform android-<api> --gradle`.
+  Install the apk with `adb install -r`, start it with `adb shell am start -n
+  org.qtproject.example.<Name>/org.qtproject.qt.android.bindings.QtActivity` (test functions:
+  `-e applicationArguments "'<names>'"`), and read the results with `adb logcat -d -s QTestLib:*` until a `Totals:`
+  line appears.
+- iOS simulator (`-spec macx-ios-clang CONFIG+=iphonesimulator CONFIG+=simulator`, plus
+  `QMAKE_APPLE_SIMULATOR_ARCHS=x86_64` and the `__yield` workaround include of section 2): Qt's iOS kit gives an
+  x86_64 app, which runs under Rosetta. `make` runs xcodebuild; when it stops with "Build input file cannot be found:
+  moc_<file>.cpp", run `make` again. Then `xcrun simctl install <udid> <app>` and `xcrun simctl launch --console
+  --terminate-running-process <udid> com.yourcompany.<Name> [functions]`; an underscore in the target name becomes a
+  hyphen in the bundle id (`com.yourcompany.ut-syslog`).
+- The app's working folder is not writable on iOS: `TestFileWriterRotationScenarios` needs a scratch source added
+  with `SOURCES+=` that changes the working folder to `$HOME/Documents` in a static constructor
+  (`__attribute__((constructor))`), or most of its tests fail on `mkdir`.
+- Clean up: uninstall the apps, shut down the simulator and the emulator you started (`adb emu kill`).
+
 ## 3. Reading results
 - Every program ends with `Totals: N passed, M failed, K skipped`. Report these lines, not "it passed".
 - A program that crashes or hangs prints no `Totals:` line: that is a failure, and a hang usually means a writer

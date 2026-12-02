@@ -14,6 +14,16 @@
 #include <QMutex>
 #include <QMap>
 #include <QVariant>
+#include <QStringView>
+#include <QByteArray>
+#include <cstddef>
+#include <string>
+
+// std::string_view needs C++17 in the consumer; the library with Qt 5 may be built with an older standard
+#if __cplusplus >= 201703L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L)
+#include <string_view>
+#define UNQL_HAS_STRING_VIEW
+#endif
 
 #include "LogMessage.h"
 #include "bufferofstrings.h"
@@ -94,6 +104,7 @@ public:
     int getVerbosityLevel() const;
     int getVerbosityAcceptedLevel() const;
     int getVerbosityDefaultLevel() const;
+    bool isLevelEnabled(int level) const;
     QString getModuleName() const       { return m_moduleName;      }
     QString getTStampFmtString() const  { return m_timeStampFormat; }
     QString getSpacingString() const    { return m_spacingString;   }
@@ -122,6 +133,16 @@ public:
     Logger& operator<< ( bool                           );
     Logger& operator<< ( const char *                   );
     Logger& operator<< ( char                           );
+    Logger& operator<< ( const QString &                );
+    Logger& operator<< ( QStringView                    );
+    Logger& operator<< ( QLatin1String                  );
+    Logger& operator<< ( QChar                          );
+    Logger& operator<< ( char16_t                       );
+    Logger& operator<< ( const char16_t *               );
+    Logger& operator<< ( const QByteArray &             );
+    Logger& operator<< ( const void *                   );
+    Logger& operator<< ( std::nullptr_t                 );
+    Logger& operator<< ( float                          );
 
     //Template functions for containers
     template <typename T>
@@ -181,5 +202,26 @@ public:
 private:
     QString priv_addThreadPointer(const QString &i_msg);
 };
+
+/*!
+ * \brief appends UTF-8 text from a std::string to the stream of a logger
+ * Inline and not a member: nothing is exported for it, so it works whatever C++ standard the library was built with.
+ * \version 1.4.0
+ */
+inline Logger& operator<<(Logger &logger, const std::string &text)
+{
+    return logger << QByteArray::fromStdString(text);
+}
+
+#ifdef UNQL_HAS_STRING_VIEW
+/*!
+ * \brief appends UTF-8 text from a std::string_view to the stream of a logger (consumers built with C++17 or later)
+ * \version 1.4.0
+ */
+inline Logger& operator<<(Logger &logger, std::string_view text)
+{
+    return logger << QByteArray(text.data(), static_cast<int>(text.size()));
+}
+#endif
 
 #endif
