@@ -2225,6 +2225,10 @@ void TestRegressionCoverage::test_dbWriterCreatesTableAndLogsEvents()
 
     Logger *logger = ul->createDbLogger("TestDbModule", dbFile, wc, ok);
     QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    // the logger's writer, to wait for its deletion below
+    LogWriter &dw = ul->getDbWriter(dbFile, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QPointer<LogWriter> dwGuard(&dw);
 
     logger->log(UNQL::LOG_INFO, "Info message in SQLite");
     logger->log(UNQL::LOG_WARNING, "Warning message in SQLite");
@@ -2232,6 +2236,10 @@ void TestRegressionCoverage::test_dbWriterCreatesTableAndLogsEvents()
 
     delete logger;
     ul->purgeUnusedWriters();
+    // purgeUnusedWriters() deletes the writer later on its pool thread (deleteLater). Its destructor deletes the database
+    // handler, whose own logger keeps NRDBH.log open until then; Windows cannot delete an open file, so removing
+    // NRDBH.log at the end of this test needs the writer gone.
+    QTRY_VERIFY2(dwGuard.isNull(), "DbWriter was not deleted by purgeUnusedWriters()");
 
     QVERIFY2(QFile::exists(dbFile), "Database file was not created");
 
