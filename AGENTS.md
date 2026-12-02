@@ -42,8 +42,9 @@ The core rules below refer to these facts.
 - Third-party (`gate.third-party`, skill `third-party`): the library's license is `LICENSE` (LGPL-2.1); a new component
   needs a license compatible with it and its license text kept with it. The dependencies of `lib/deps.json` are
   fetched with their own files (not verified). License report: none. Approved licenses: no list.
-- Architecture document: missing (the threading model is in skill `uniqlogger-dev-workflow`); design notes: code
-  comments, or `README.md` when users need them.
+- Architecture document: missing; the threads, the writer lifetime, the mutexes and the lock order are in
+  `docs/threading.md` (the rules for agents in skill `uniqlogger-dev-workflow`); design notes: code comments, or
+  `README.md` when users need them.
 - Naming rules: skill `qt-naming`, integers relaxed; check: none.
 - Tests: `lib/ut` and `tests` (skill `uniqlogger-run-tests`); `scripts/test_flog2dblog.py` for the log conversion
   script (`python3 scripts/test_flog2dblog.py`); coverage: not measured.

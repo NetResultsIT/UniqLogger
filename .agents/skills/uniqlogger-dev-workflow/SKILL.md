@@ -97,7 +97,7 @@ from two threads, and which `config.pri` switches the test needs.
   is doing. Never block the writer thread (no `waitFor*`): connections are started without waiting and finished by
   the socket signals. One bounded exception: `RemoteWriter::finalFlush()` (destructor) waits at most 2 s for a
   connection attempt in progress when messages are queued, so they are not lost; the other writers of that pool
-  thread wait meanwhile. Which mutex guards what, and the lock order: table "Mutexes" below.
+  thread wait meanwhile. Which mutex guards what, and the lock order: `docs/threading.md`.
 - A virtual call in a base destructor runs the base version: a writer subclass that formats messages
   (`RSyslogWriter::getMessage`) writes its last messages in its own destructor (`RemoteWriter::finalFlush`).
 - `pauseLogging` sets a plain `bool` with no lock (as the code is today).
@@ -110,25 +110,8 @@ from two threads, and which `config.pri` switches the test needs.
   while holding it.
 
 ### Mutexes
-All are `QMutex`, none recursive: a thread that takes one it already holds deadlocks.
-
-| Mutex | One per | Guards | Taken by |
-|---|---|---|---|
-| `UniqLogger::gmuxUniqLoggerInstance` (static) | process | the map of named instances; the default formats of each instance (time stamp format, encasing and spacing characters) | `instance()`, `setTimeStampFormat`, `setEncasingChars`, `setSpacingChar`. `createLogger` reads the defaults without it (open item) |
-| `UniqLogger::muxDeviceCounter` | instance | the writer registry `m_DevicesMap` (writers and use counts), so a writer is not configured, activated, deactivated or purged by two threads at once | `priv_get*Writer` (find or create, `setWriterConfig`, take the reference; released before `priv_startWriter`), `registerWriter` and `unregisterWriter` (from `addWriterToLogger`, `removeWriterFromLogger` and a `Logger` destructor through `writerFinished`; the last detach runs `deactivateWriter` under it), `flushAllWriters`, `purgeUnusedWriters`, `~UniqLogger`. Never on a writer thread |
-| `UniqLogger::muxMonitorVarMap` | instance | the monitored variables `m_VarMonitorMap`, shared with its loggers | `addMonitorVar`, `changeMonitorVarStatus`, `delMonitorVar`; `Logger::monitor` (through its `muxMonitorVar` pointer), held while it dispatches the message |
-| `Logger::muxMessages` | logger | the stream buffers of each calling thread, `m_bufferedStreamMessages` | `operator<<` and `dispatchBufferedMessages`, held while a finished message is dispatched to the writers |
-| `Logger::muxDevices` | logger | the logger's writer list `m_logDeviceList` | `addLogDevice`, `removeLogDevice`, `dispatchMessage` (held while it calls `appendMessage`), `Logger::flush` (held while it calls each writer's `flush()`). `~Logger` reads the list without it (open item) |
-| `LogWriter::mutex` | writer | the message queue `m_logMessageList`; in `FileWriter` also opening, writing and closing `m_LogFile`, and the compression of a rotated file | `appendMessage` (any thread), `compressMessages`, each writer's `writeToDevice`, the idle MARK of a timer tick; `FileWriter::changeOutputFile`, `priv_writeLocked`, `priv_closeFile` |
-| `FileWriter::m_writeMutex` | file writer | the file, the rotation state and the dormant flag `m_isDormant`: one write-and-rotate at a time | `writeToDevice` (timer tick and flushing threads), `setOutputFile`, `stopLogging`, `activateWriter`, `deactivateWriter`; `priv_writeLocked`, `priv_closeFile`, `changeOutputFile` and the rotation functions assume it is held |
-| `ConsoleWriter::m_consoleMux` (static) | process | `std::cerr`: one message (color code, text, reset) at a time across all console writers | `ConsoleWriter::write` |
-
-Lock order, outer first; take them only in this order:
-`muxDeviceCounter`, `muxMonitorVarMap` or `Logger::muxMessages` (never two of these together), then `Logger::muxDevices`,
-then `FileWriter::m_writeMutex`, then `LogWriter::mutex`, then `ConsoleWriter::m_consoleMux`. `gmuxUniqLoggerInstance`
-is never held together with another one. `muxDeviceCounter` and `muxDevices` are not nested today (`addWriterToLogger`
-releases one before taking the other). The mutexes inside `NRThreadPool` and the file compressor (dependencies) are not
-listed.
+The table of the mutexes (what each guards, which functions take it) and the lock order are in `docs/threading.md`:
+read it before you add, remove or move a lock, and update it in the same change.
 
 ## 9. Generated and ignored files
 - Git-ignored: `lib/config.pri`, `lib/depspath.pri`, `lib/src/ext`, `lib/debug`, `lib/release`, `Makefile*`, `build-*`,
