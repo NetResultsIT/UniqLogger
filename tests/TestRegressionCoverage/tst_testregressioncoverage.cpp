@@ -4,6 +4,7 @@
 #include <QtTest>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -725,7 +726,16 @@ void TestRegressionCoverage::test_fileWriterWithoutExtensionDoesNotAppendDot()
     ul->flushAllWriters();
 
     QVERIFY2(QFileInfo::exists(fileName), qPrintable(QString("Expected file missing: %1").arg(fileName)));
+#ifdef Q_OS_WIN
+    // Windows drops a trailing dot from a file name when a file is opened or looked up, so "name." and "name" are the same
+    // file there and QFileInfo::exists(dottedFileName) finds the correct file "name". The folder listing gives the names
+    // the files really have.
+    const QStringList files = QDir::current().entryList(QDir::Files | QDir::Hidden);
+    QVERIFY2(files.contains(fileName), qPrintable(QString("Expected file not listed: %1").arg(fileName)));
+    QVERIFY2(!files.contains(dottedFileName), qPrintable(QString("Unexpected dotted file listed: %1").arg(dottedFileName)));
+#else
     QVERIFY2(!QFileInfo::exists(dottedFileName), qPrintable(QString("Unexpected dotted file exists: %1").arg(dottedFileName)));
+#endif
 
     delete logger;
     removeIfExists(fileName);
