@@ -736,6 +736,14 @@ void TestRegressionCoverage::test_fileWriterWithoutExtensionDoesNotAppendDot()
 #else
     QVERIFY2(!QFileInfo::exists(dottedFileName), qPrintable(QString("Unexpected dotted file exists: %1").arg(dottedFileName)));
 #endif
+    // The writer logs the name it computed, before the file system sees it: this catches an added dot on every platform,
+    // also on Windows, where the dot would be dropped when the file is created.
+    const QString contents = readFile(fileName);
+    const QRegularExpressionMatch opened = QRegularExpression("Opened logfile (.*) for writing").match(contents);
+    QVERIFY2(opened.hasMatch(), qPrintable(QString("No \"Opened logfile\" line in: %1").arg(contents)));
+    const QString openedName = opened.captured(1);
+    QVERIFY2(openedName == fileName || openedName.endsWith("/" + fileName),
+             qPrintable(QString("The writer opened %1 instead of %2").arg(openedName, fileName)));
 
     delete logger;
     removeIfExists(fileName);
