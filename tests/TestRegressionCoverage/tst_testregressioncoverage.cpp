@@ -370,6 +370,7 @@ private slots:
     void test_instanceTagCanBeEnabledAndDisabled();
     void test_defaultTagOnlyAffectsNewLoggers();
     void test_twoInstancesKeepDistinctTagsOnSameOutput();
+    void test_twoInstancesAlternatingWritesKeepEveryLine();
     void test_threadPoolThreadNamesUseInstanceTag();
     void test_writerConfigEqualityIncludesCompressionAlgo();
     void test_fileWriterWithoutExtensionDoesNotAppendDot();
@@ -681,6 +682,74 @@ void TestRegressionCoverage::test_twoInstancesKeepDistinctTagsOnSameOutput()
     delete logger2;
     ul1->setDefaultPrintTag(false);
     ul2->setDefaultPrintTag(false);
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_twoInstancesAlternatingWritesKeepEveryLine()
+{
+    // On Windows, Qt's Append moves to the end only when the file is opened, so two writers on one file
+    // overwrite each other unless each write goes to the end of the file.
+    const QString fileName = uniqueName("regression_two_instance_append") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    UniqLogger *ulA = UniqLogger::instance(uniqueName("UL_append_a"), 1);
+    UniqLogger *ulB = UniqLogger::instance(uniqueName("UL_append_b"), 1);
+
+    int okA = UNQL::UnqlErrorNoError;
+    int okB = UNQL::UnqlErrorNoError;
+    Logger *loggerA = ulA->createFileLogger("AppendA", fileName, wc, okA);
+    Logger *loggerB = ulB->createFileLogger("AppendB", fileName, wc, okB);
+    QCOMPARE(okA, UNQL::UnqlErrorNoError);
+    QCOMPARE(okB, UNQL::UnqlErrorNoError);
+
+    for (int i = 0; i < 50; ++i) {
+        loggerA->log(UNQL::LOG_INFO, "alpha line %03d end", i);
+        ulA->flushAllWriters();
+        loggerB->log(UNQL::LOG_INFO, "beta line %03d end", i);
+        ulB->flushAllWriters();
+    }
+
+    QFile file(fileName);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray raw = file.readAll();
+    file.close();
+
+    for (int i = 0; i < 50; ++i) {
+        const QByteArray alpha = QString("alpha line %1 end").arg(i, 3, 10, QChar('0')).toUtf8();
+        const QByteArray beta = QString("beta line %1 end").arg(i, 3, 10, QChar('0')).toUtf8();
+        QVERIFY2(raw.count(alpha) == 1, qPrintable(QString("missing or repeated '%1' in:\n%2")
+                                                        .arg(QString::fromUtf8(alpha), QString::fromUtf8(raw))));
+        QVERIFY2(raw.count(beta) == 1, qPrintable(QString("missing or repeated '%1' in:\n%2")
+                                                       .arg(QString::fromUtf8(beta), QString::fromUtf8(raw))));
+    }
+
+    const QRegularExpression lineRe("\\[INFO\\] (alpha|beta) line \\d{3} end$");
+    const QList<QByteArray> lines = raw.split('\n');
+    // each message ends with "\r\n" on Windows and "\n" elsewhere (the library's own multi-line messages, such as the
+    // writer configuration, have bare "\n" inside them, so only the lines of this test are checked)
+#ifdef Q_OS_WIN
+    const bool expectCr = true;
+#else
+    const bool expectCr = false;
+#endif
+    for (QByteArray line : lines) {
+        const bool hasCr = line.endsWith('\r');
+        if (hasCr)
+            line.chop(1);
+        if (line.contains(" line ") && (line.contains("alpha") || line.contains("beta"))) {
+            QVERIFY2(lineRe.match(QString::fromUtf8(line)).hasMatch(), line.constData());
+            QVERIFY2(hasCr == expectCr, line.constData());
+        }
+    }
+    QVERIFY(!raw.contains("\r\r"));
+
+    delete loggerA;
+    delete loggerB;
+    ulA->purgeUnusedWriters();
+    ulB->purgeUnusedWriters();
     removeIfExists(fileName);
 }
 
