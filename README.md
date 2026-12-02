@@ -33,6 +33,19 @@ before the actual message gets dispatched to the writers.
 - Before 1.4.0 both were written with the level name `UNKNOWN`.
 - In a streamed message (`<<`), a new level ends the text streamed so far: `logger << "a" << UNQL::LOG_CRITICAL << "b"
   << UNQL::eom` writes "a" at the earlier level and "b" as `CRITICAL`, each once.
+- `isLevelEnabled(level)` tells whether a message of that level would be sent to the writers, so a caller can skip
+  building expensive arguments. Console printing (`printToStdOut`, `printToQDebug`) does not depend on the level.
+
+Types that can be streamed with `<<` (each part is separated by the spacing string):
+- text: `const char*`, `QByteArray`, `std::string` and (built with C++17) `std::string_view`, all read as UTF-8; `QString`, `QStringView`,
+  `QLatin1String`, `QChar`, `char`, `char16_t` and `const char16_t*`; `QStringList` and the containers below;
+- numbers: the integer types, `bool` (`true`/`false`), `float` (6 significant digits) and `double` (15 significant
+  digits; before 1.4.0 it was 6, so `1234567.0` was written as `1.23457e+06`);
+- pointers: written as an address (`0x7ffd...`, a null pointer as `0x0`); before 1.4.0 they were written as `true`;
+- anything a `QVariant` can be built from (for example `QDateTime`), written as `QVariant::toString()`;
+- `QList`, `QSet`: the elements; `QMap`, `QHash`: `[ ( key -> value ) ... ]`.
+Not supported: a function (for example `Qt::endl`) is written as `true`; `long double` and `enum class` values do not
+compile (cast them).
 
 It's also possible to define the timestamp format in order to show milliseconds.
 
