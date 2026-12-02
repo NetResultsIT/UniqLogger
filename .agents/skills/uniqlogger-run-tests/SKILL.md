@@ -33,6 +33,17 @@ Run each program from its own folder in the build tree (the tests write their fi
   Linux; release links `libUniqLogger`. `tests_common.pri` adds the library folder and the rpath only on macOS and
   Windows: on Linux you may need `LD_LIBRARY_PATH` and `-L` (not verified).
 - On Windows the tests compile the internal classes they need into the test, because the DLL does not export them.
+- Windows command line (`cmd`, nmake), traps seen 2026-12-02 with MSVC 2022 and Qt 6.8.6:
+  - in a one-line `cmd /c "... & ..."`, `%PATH%` is expanded before `vcvars64.bat` runs, so a later
+    `set PATH=...;%PATH%` drops the compiler: use `cmd /v:on` and `!PATH!`, or a `.bat` file;
+  - with delayed expansion on, `!` inside a command (e.g. a PowerShell `-c` with `!x`) is eaten: put such code in a
+    `.ps1` file run with `-File`;
+  - `copy /b <full path> +,,` (the usual "touch") writes a copy into the current folder instead of touching the file,
+    and `copy /y` keeps the old time: nmake then rebuilds nothing. Touch with PowerShell
+    (`(Get-Item f).LastWriteTime = Get-Date`) and rebuild the tests too after a change of a header such as
+    `FileWriter.h` (`TestFileWriterRotationScenarios` subclasses `FileWriter`);
+  - the library's multi-line messages (the writer configuration) have bare `\n` inside them: on Windows only the
+    message terminators are `\r\n`.
 - `TestRegressionCoverage` includes `lib/config.pri`: its network and database cases exist only when the same
   switches (`ENABLE_UNQL_NETLOG`, `ENABLE_UNQL_DBLOG`) were used for the library. A mismatch fails at link time or
   silently drops the cases: compare the number of test functions run with the expected one.
