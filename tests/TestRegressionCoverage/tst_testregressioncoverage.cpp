@@ -1,3 +1,7 @@
+// the installed headers must compile for consumers that build with QT_NO_KEYWORDS and QT_NO_FOREACH
+#define QT_NO_KEYWORDS
+#define QT_NO_FOREACH
+
 #if defined(__aarch64__) && __has_include(<arm_acle.h>)
 #include <arm_acle.h>
 #endif
@@ -363,9 +367,14 @@ private:
     QString readFile(const QString &path) const;
     void removeIfExists(const QString &path) const;
 
-private slots:
+private Q_SLOTS:
     void initTestCase();
     void test_defaultOverloadPreservesPercentSigns();
+    void test_streamPriorityChangeDoesNotRepeatEarlierParts();
+    void test_forcedAndMonitorLevelsAreNamed();
+    void test_printfMessageCutOnUtf8CharacterBoundary_data();
+    void test_printfMessageCutOnUtf8CharacterBoundary();
+    void test_streamOperatorsFormatEachType();
     void test_defaultInstanceNameIsUnql();
     void test_instanceTagCanBeEnabledAndDisabled();
     void test_defaultTagOnlyAffectsNewLoggers();
@@ -476,6 +485,191 @@ void TestRegressionCoverage::test_defaultOverloadPreservesPercentSigns()
     QVERIFY(!contents.contains("80% complete"));
 
     delete logger;
+    removeIfExists(fileName);
+}
+
+namespace {
+// The messages ("[level] text" after the module name) that a logger with module name i_module wrote, in order.
+QStringList messagesOfModule(const QString &i_contents, const QString &i_module)
+{
+    QStringList result;
+    const QRegularExpression re("^\\[[^\\]]*\\] \\[" + QRegularExpression::escape(i_module) + "\\] (\\[[^\\]]*\\] .*)$");
+    const QStringList lines = i_contents.split('\n');
+    for (const QString &line : lines) {
+        const QRegularExpressionMatch m = re.match(line);
+        if (m.hasMatch())
+            result << m.captured(1);
+    }
+    return result;
+}
+}
+
+void TestRegressionCoverage::test_streamPriorityChangeDoesNotRepeatEarlierParts()
+{
+    const QString fileName = uniqueName("regression_streamprio") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamprio"), 1);
+    Logger *logger = ul->createFileLogger("StreamPrio", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_DBG_ALL);
+
+    *logger << "alpha" << UNQL::LOG_CRITICAL << "beta" << UNQL::LOG_FATAL << "gamma" << UNQL::eom;
+    *logger << UNQL::LOG_WARNING << "w1" << UNQL::LOG_WARNING << "w2" << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamPrio");
+    QVERIFY2(messages == (QStringList() << "[INFO] alpha" << "[CRITICAL] beta" << "[FATAL] gamma" << "[WARNING] w1 w2"),
+             qPrintable(messages.join(" | ") + "\n" + contents));
+    QCOMPARE(contents.count("alpha"), 1);
+    QCOMPARE(contents.count("beta"), 1);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_forcedAndMonitorLevelsAreNamed()
+{
+    const QString fileName = uniqueName("regression_forced") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_forced"), 1);
+    Logger *logger = ul->createFileLogger("ForcedLevels", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+    logger->log(UNQL::LOG_FORCED, "f1 %d", 1);
+    logger->log(UNQL::LOG_MONITOR, "m1");
+    *logger << UNQL::LOG_FORCED << "f2" << UNQL::eom;
+
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_OFF);
+    logger->log(UNQL::LOG_INFO, "hidden1");
+    *logger << UNQL::LOG_INFO << "hidden2" << UNQL::eom;
+    logger->log(UNQL::LOG_FORCED, "f3");
+    *logger << UNQL::LOG_FORCED << "f4" << UNQL::eom;
+
+    logger->setVerbosityAcceptedLevel(-1000);
+    logger->log(UNQL::LOG_FORCED, "f5");
+    *logger << UNQL::LOG_FORCED << "f6" << UNQL::eom;
+
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+    logger->setVerbosityDefaultLevel(UNQL::LOG_FORCED);
+    logger->log("f7");
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "ForcedLevels");
+    const QStringList expected = QStringList() << "[FORCED] f1 1" << "[MONITOR] m1" << "[FORCED] f2" << "[FORCED] f3"
+                                               << "[FORCED] f4" << "[FORCED] f5" << "[FORCED] f6" << "[FORCED] f7";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+    QVERIFY(!contents.contains("UNKNOWN"));
+    QVERIFY(!contents.contains("hidden"));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_printfMessageCutOnUtf8CharacterBoundary_data()
+{
+    QTest::addColumn<QByteArray>("character");
+    QTest::addColumn<int>("kept");
+
+    const QByteArray e2("\xC3\xA9");
+    const QByteArray e3("\xE2\x82\xAC");
+    const QByteArray e4("\xF0\x9F\x98\x80");
+    const QList<QPair<const char *, QByteArray> > chars = { {"2 bytes", e2}, {"3 bytes", e3}, {"4 bytes", e4} };
+    for (const auto &c : chars) {
+        // kept == length: the character ends exactly at the limit and is kept whole
+        for (int kept = 1; kept <= c.second.size(); ++kept) {
+            QTest::newRow(qPrintable(QString("%1, %2 kept").arg(c.first).arg(kept))) << c.second << kept;
+        }
+    }
+}
+
+void TestRegressionCoverage::test_printfMessageCutOnUtf8CharacterBoundary()
+{
+    QFETCH(QByteArray, character);
+    QFETCH(int, kept);
+
+    // log() keeps at most UNQL_ERRMSG_SIZE-2 bytes of the formatted text
+    const int limit = UNQL_ERRMSG_SIZE - 2;
+    const QByteArray payload = QByteArray(limit - kept, 'a') + character;
+    const QString expected = (kept == character.size()) ? QString::fromUtf8(payload)
+                                                        : QString(limit - kept, QChar('a'));
+
+    // the rows run within the same millisecond: the row's own numbers keep file and instance names apart
+    const QString rowTag = QString("%1_%2").arg(character.size()).arg(kept);
+    const QString fileName = uniqueName("regression_utf8cut_" + rowTag) + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_utf8cut_" + rowTag), 1);
+    Logger *logger = ul->createFileLogger("Utf8Cut", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "%s", payload.constData());
+    logger->log("%s", payload.constData());
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "Utf8Cut");
+    QCOMPARE(messages.size(), 2);
+    QVERIFY(!contents.contains(QChar(0xFFFD)));
+    QVERIFY2(messages.at(0) == "[INFO] " + expected, "log(int, ...) result differs");
+    QVERIFY2(messages.at(1) == "[INFO] " + expected, "log(...) result differs");
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamOperatorsFormatEachType()
+{
+    const QString fileName = uniqueName("regression_streamtypes") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_streamtypes"), 1);
+    Logger *logger = ul->createFileLogger("StreamTypes", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    *logger << int(-1) << 2u << -3L << 4UL << qint64(-5) << quint64(6) << 1.5 << true << false << "txt" << 'c'
+            << QStringList{"x", "y"} << QVariant(7) << UNQL::eom;
+    *logger << QList<int>{1, 2} << UNQL::eom;
+    *logger << QSet<int>{3} << UNQL::eom;
+    *logger << QMap<QString, int>{{"a", 1}, {"b", 2}} << UNQL::eom;
+    *logger << QHash<QString, int>{{"k", 9}} << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "StreamTypes");
+    const QStringList expected = QStringList()
+        << "[INFO] -1 2 -3 4 -5 6 1.5 true false txt c x y 7"
+        << "[INFO] 1 2"
+        << "[INFO] 3"
+        << "[INFO] [ ( a -> 1 ) ( b -> 2 ) ]"
+        << "[INFO] [ ( k -> 9 ) ]";
+    QVERIFY2(messages == expected, qPrintable(messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
     removeIfExists(fileName);
 }
 

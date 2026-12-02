@@ -11,6 +11,9 @@
 #include <QDateTime>
 #include <QMutexLocker>
 
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
 
 /*!
@@ -296,6 +299,9 @@ Logger::priv_log(int i_priority, const QString &i_msg)
 UNQL::LogMessagePriorityType
 Logger::selectCorrectLogLevel(int chosenPriority) const
 {
+    if (chosenPriority == UNQL::LOG_FORCED || chosenPriority == UNQL::LOG_MONITOR)
+        return static_cast<UNQL::LogMessagePriorityType>(chosenPriority);
+
     UNQL::LogMessagePriorityType loglevel = UNQL::LOG_OFF;
 
     if (chosenPriority >= UNQL::LOG_DBG_ALL)
@@ -383,6 +389,46 @@ void Logger::printAlsoToConsoleIfRequired(const QString &mess)
 }
 
 /*!
+ * \brief formatLogText formats printf-style arguments into a buffer of UNQL_ERRMSG_SIZE bytes
+ * \param i_format the printf format
+ * \param i_args the arguments
+ * \return the text; when it filled the buffer, an incomplete UTF-8 sequence at its end is dropped
+ */
+static QString
+formatLogText(const char *i_format, va_list i_args)
+{
+    char buffer[UNQL_ERRMSG_SIZE];
+
+#if defined(_MSC_VER) && _MSC_VER < 1400
+    _vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, i_format, i_args);
+#else
+    vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, i_format, i_args);
+#endif
+    buffer[UNQL_ERRMSG_SIZE-1] = '\0';
+
+    size_t len = strlen(buffer);
+    if (len == UNQL_ERRMSG_SIZE-2) {
+        // the text was probably cut: do not leave half of a UTF-8 character at its end
+        size_t pos = len;
+        int continuation = 0;
+        while (pos > 0 && continuation < 3 && (static_cast<unsigned char>(buffer[pos-1]) & 0xC0) == 0x80) {
+            --pos;
+            ++continuation;
+        }
+        if (pos > 0) {
+            const unsigned char lead = static_cast<unsigned char>(buffer[pos-1]);
+            if (lead >= 0xC0) {
+                const int seqLen = (lead >= 0xF0) ? 4 : (lead >= 0xE0) ? 3 : 2;
+                if (seqLen > continuation + 1)
+                    len = pos - 1;
+            }
+        }
+    }
+
+    return QString::fromUtf8(buffer, static_cast<int>(len));
+}
+
+/*!
   \brief this is the main method called to log a message on this logger module
   \param priority is the priority level (and string) that will be logged along with the message
   \param mess is the C string containing the message to be logged
@@ -391,19 +437,10 @@ void Logger::printAlsoToConsoleIfRequired(const QString &mess)
 void
 Logger::log(int priority, const char* mess, ...)
 {
-    char buffer[UNQL_ERRMSG_SIZE];
-
     va_list args;
     va_start(args, mess);
-
-#if defined(_MSC_VER) && _MSC_VER < 1400
-    _vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, mess, args);
-#else
-    vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, mess, args);
-#endif
+    const QString msg = formatLogText(mess, args);
     va_end(args);
-    buffer[UNQL_ERRMSG_SIZE-1] = '\0';
-    QString msg = buffer;
 
     printAlsoToConsoleIfRequired(msg);
 
@@ -428,19 +465,12 @@ Logger::log(int priority, const char* mess, ...)
 void
 Logger::log(const char* mess, ...)
 {
-    char buffer2[UNQL_ERRMSG_SIZE];
     va_list args;
 
     va_start(args,mess);
-#if defined(_MSC_VER) && _MSC_VER < 1400
-    _vsnprintf(buffer2, UNQL_ERRMSG_SIZE-1, mess, args);
-#else
-    vsnprintf(buffer2, UNQL_ERRMSG_SIZE-1, mess, args);
-#endif
+    const QString msg = formatLogText(mess, args);
     va_end(args);
-    buffer2[UNQL_ERRMSG_SIZE-1] = '\0';
 
-    QString msg = buffer2;
     printAlsoToConsoleIfRequired(msg);
 
     if (m_logVerbosityDefaultLevel <= m_logVerbosityAcceptedLevel || m_logVerbosityDefaultLevel == UNQL::LOG_FORCED)
@@ -467,9 +497,8 @@ Logger::dispatchBufferedMessages()
     if (bos.count() > 0) {
         s = bos.list().join(m_spacingString);
         printAlsoToConsoleIfRequired(s);
-        if ( bos.priority() != UNQL::LOG_OFF
-             && bos.priority() <= m_logVerbosityAcceptedLevel
-        ) {
+        const int p = bos.priority();
+        if ( (p != UNQL::LOG_OFF && p <= m_logVerbosityAcceptedLevel) || p == UNQL::LOG_FORCED ) {
 
             this->priv_log(bos.priority(), s);
         }
@@ -482,17 +511,15 @@ Logger&
 Logger::operator<< ( const UNQL::LogMessagePriorityType& lmt )
 {
     muxMessages.lock();
-        BufferOfStrings bos = m_bufferedStreamMessages[QThread::currentThread()];
+        const UNQL::LogMessagePriorityType currentPriority = m_bufferedStreamMessages.value(QThread::currentThread()).priority();
     muxMessages.unlock(); // <-- We need to unlock since dispatchBufferedMessages() will try to acquire the mutex
 
-    if(lmt != bos.priority()) {
+    if(lmt != currentPriority) {
         dispatchBufferedMessages();
     }
 
-    bos.setPriority(lmt);
-
     muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()] = bos;
+        m_bufferedStreamMessages[QThread::currentThread()].setPriority(lmt);
     muxMessages.unlock();
 
     return *this;
@@ -518,12 +545,22 @@ Logger::operator<< ( const UNQL::LogStreamManipType& lsm )
 }
 
 
+/*!
+ * \brief Logger::priv_appendToStream appends a text to the stream buffer of the calling thread
+ * \param i_text the text to append
+ */
+void
+Logger::priv_appendToStream(const QString &i_text)
+{
+    QMutexLocker lock(&muxMessages);
+    m_bufferedStreamMessages[QThread::currentThread()].append(i_text);
+}
+
+
 Logger&
 Logger::operator<< ( const QVariant& v )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(v.toString());
-    muxMessages.unlock();
+    priv_appendToStream(v.toString());
     return *this;
 }
 
@@ -532,8 +569,8 @@ Logger&
 Logger::operator<< ( const QStringList& sl )
 {
     muxMessages.lock();
-    foreach (QString s,sl) {
-        m_bufferedStreamMessages[QThread::currentThread()].append(s);
+    for (const QString &str : sl) {
+        m_bufferedStreamMessages[QThread::currentThread()].append(str);
     }
     muxMessages.unlock();
     return *this;
@@ -565,89 +602,69 @@ Logger::operator<< ( double d )
 Logger&
 Logger::operator<< ( unsigned long d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( signed long d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( unsigned int d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( signed int d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< (quint64 d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( qint64 d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( double d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    priv_appendToStream(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( bool b )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(b ? "true" : "false");
-    muxMessages.unlock();
+    priv_appendToStream(QString(b ? "true" : "false"));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( const char* s )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString(s));
-    muxMessages.unlock();
+    priv_appendToStream(QString(s));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( char c )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QChar(c));
-    muxMessages.unlock();
+    priv_appendToStream(QString(QChar(c)));
     return *this;
 }

@@ -42,7 +42,7 @@ protected:
     void failConnectionAttempt();
     void finalFlush();
 
-protected slots:
+protected Q_SLOTS:
     void writeToDevice();
     void onConnectionToServer();
     void onDisconnectionFromServer();
