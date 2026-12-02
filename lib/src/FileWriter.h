@@ -29,9 +29,6 @@ class FileWriter: public LogWriter
 private:
     int m_rotationCurFileNumber;
     QFile m_LogFile;
-    /*! Name of the open log file, kept here because on Windows the QFile is opened from a handle and has no file
-        name; guarded by m_writeMutex like the file. */
-    QString m_currentLogFilename;
     LogFileInfo m_LogfileInfo;
     QString m_logfileBaseName;
 

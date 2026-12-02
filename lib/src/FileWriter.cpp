@@ -26,8 +26,40 @@
 #endif
 #include <windows.h>
 #include <io.h>
-#include <fcntl.h>
 #endif
+
+/*
+  Writes i_data at the current end of the log file and returns the number of bytes written, -1 on error.
+  On Windows, Qt opens a file for QIODevice::Append with ordinary write access and moves to the end only once, when the
+  file is opened: two FileWriters on the same file (two UniqLogger instances, or two processes) would then write at
+  their own positions and overwrite each other's lines. On Linux and macOS Qt passes O_APPEND and every write goes to
+  the end. So on Windows each write is passed to WriteFile with the end-of-file offset (0xFFFFFFFF in both offset
+  fields), which Microsoft documents as "functionally equivalent to previously calling the CreateFile function to open
+  hFile using FILE_APPEND_DATA access". The file itself keeps Qt's normal open: a handle opened with FILE_APPEND_DATA
+  only is not recovered by Windows after the connection to a network share drops (every later write fails with
+  ERROR_UNEXP_NET_ERR), while a handle with ordinary write access is reconnected and loses nothing.
+  The data bypasses the QFile buffer: m_LogFile must not be written with QFile::write() as well.
+  */
+static qint64 appendToLogFile(QFile &io_file, const QByteArray &i_data)
+{
+#ifdef Q_OS_WIN
+    const int fd = io_file.handle();
+    if (fd == -1)
+        return -1;
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    OVERLAPPED ov = {};
+    ov.Offset = 0xFFFFFFFF;
+    ov.OffsetHigh = 0xFFFFFFFF;
+    DWORD written = 0;
+    if (!WriteFile(h, i_data.constData(), static_cast<DWORD>(i_data.size()), &written, &ov))
+        return -1;
+    return written;
+#else
+    return io_file.write(i_data);
+#endif
+}
 
 FileWriter::FileWriter(const WriterConfig &wc)
     : LogWriter(wc)
@@ -55,7 +87,7 @@ FileWriter::~FileWriter()
     //on exit, write all we've got
     this->flush();
     m_LogFile.close();
-    ULDBG << Q_FUNC_INFO << "Deleting filewriter on " << m_currentLogFilename;
+    ULDBG << Q_FUNC_INFO << "Deleting filewriter on " << m_LogFile.fileName();
 }
 
 
@@ -303,47 +335,10 @@ FileWriter::calculateNextLogFileName()
 
 
 
-/*
-  Opens i_file for appending to i_filename, creating it when missing.
-  On Windows, Qt opens the file with ordinary write access (GENERIC_WRITE) and seeks to the end only once, when
-  QIODevice::Append is given at open time. Two FileWriters on the same file (two UniqLogger instances) then write
-  at their own positions and overwrite each other's lines; on Linux and macOS Qt passes O_APPEND and every write
-  goes to the end. So on Windows the file is opened here with FILE_APPEND_DATA and without FILE_WRITE_DATA:
-  Microsoft documents that "For local files, write operations will not overwrite existing data if this flag is
-  specified without FILE_WRITE_DATA." The QFile is then opened from the handle and has no file name: callers use
-  m_currentLogFilename.
-  */
-static bool openLogFileForAppend(QFile &io_file, const QString &i_filename)
-{
-#ifdef Q_OS_WIN
-    HANDLE h = CreateFileW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(i_filename).utf16()),
-                           FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return false;
-    // no _O_TEXT: binary mode, the writer writes its own "\r\n"
-    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_APPEND);
-    if (fd == -1) {
-        CloseHandle(h);
-        return false;
-    }
-    if (!io_file.open(fd, QIODevice::WriteOnly | QIODevice::Append, QFileDevice::AutoCloseHandle)) {
-        _close(fd);
-        return false;
-    }
-    return true;
-#else
-    io_file.setFileName(i_filename);
-    return io_file.open(QIODevice::WriteOnly | QIODevice::Append);
-#endif
-}
-
 /*!
   \brief this method changes the logfile that is used for the log file
   \param i_filename the new file to be used
   This method is used during log rotation and the filename cannot change extension or path
-  On Windows the file is opened with append-only access so that every write goes to the end of the file, as with
-  O_APPEND elsewhere.
   \note m_writeMutex must be held by the caller (the public entry points take it)
   */
 void
@@ -353,16 +348,16 @@ FileWriter::changeOutputFile(const QString &i_filename)
     ULDBG << "Setting new log file: " << i_filename;
     if (m_LogFile.isOpen()) //we were already logging to a file so we close it
     {
-        ULDBG << "closing logfile already opened: " << m_currentLogFilename;
+        ULDBG << "closing logfile already opened: " << m_LogFile.fileName();
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, QString("Closing previously opened logfile ").append(getCurrentLogFilename()) , LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
         m_LogFile.flush();
         m_LogFile.close();
     }
 
-    m_currentLogFilename = i_filename;
+    m_LogFile.setFileName(i_filename);
     ULDBG << "Opening new logfile " << i_filename;
-    openLogFileForAppend(m_LogFile, i_filename);
+    m_LogFile.open( QIODevice::WriteOnly | QIODevice::Append );
     if (!m_LogFile.isOpen()) //we were already logging to a file
     {
         ULDBG << "ERROR - Cannot open new logfile " << i_filename;
@@ -393,7 +388,7 @@ FileWriter::changeOutputFile(const QString &i_filename)
  * \return the name of the file we're currently logging on
  */
 QString FileWriter::getCurrentLogFilename() const
-{ return m_currentLogFilename; }
+{ return m_LogFile.fileName(); }
 
 
 /*!
@@ -442,7 +437,7 @@ FileWriter::writeToDevice()
 void
 FileWriter::priv_writeLocked()
 {
-    ULDBG << "Writing to file " << m_currentLogFilename;
+    ULDBG << "Writing to file " << m_LogFile.fileName();
 
     mutex.lock();
     if (m_logMessageList.isEmpty()) {
@@ -454,7 +449,7 @@ FileWriter::priv_writeLocked()
     if (!m_LogFile.isOpen()) {
         ULDBG << "Stream to file is not open";
         // Reopen the active log file via changeOutputFile(calculateNextLogFileName())
-        // instead of setOutputFile(getCurrentLogFilename()), because setOutputFile() would
+        // instead of setOutputFile(m_LogFile.fileName()), because setOutputFile() would
         // overwrite m_logfileBaseName with an already-rotated filename, reset
         // m_rotationCurFileNumber to 0, and re-run removeLeftoversFromPreviousRun().
         changeOutputFile(calculateNextLogFileName());
@@ -476,12 +471,12 @@ FileWriter::priv_writeLocked()
                 QString m = lm.message();
                 QString s = m + terminator;
 
-                writtenbytes += m_LogFile.write(s.toUtf8());
+                writtenbytes += appendToLogFile(m_LogFile, s.toUtf8());
             }
         m_LogFile.flush();
     mutex.unlock();
 
-    ULDBG << "wrote " << writtenbytes << " on " << m_currentLogFilename;
+    ULDBG << "wrote " << writtenbytes << " on " << m_LogFile.fileName();
 
     rotateFilesIfNeeded();
 }
@@ -543,7 +538,7 @@ void FileWriter::removeLeftoversFromPreviousRun()
     ULDBG << "Files found in logpath: " << filelist;
 
     //remove current logfile
-    filelist.removeAll(m_currentLogFilename);
+    filelist.removeAll(m_LogFile.fileName());
 
     //we try to match the default pattern for the logfiles that is different on windows and linux since we cannot use ":" on windows
     //Note: if the user has changed the default pattern this will not work (see
@@ -810,7 +805,7 @@ void FileWriter::renameOldLogFilesForStrictRotation()
  */
 void FileWriter::rotateFileForIncrementalNumbers()
 {
-    QString previousFile = m_currentLogFilename;
+    QString previousFile = m_LogFile.fileName();
     m_rotationCurFileNumber++;
     QString currFileName = calculateNextLogFileName();
     changeOutputFile( currFileName );
@@ -849,7 +844,7 @@ void FileWriter::rotateFileForStrictRotation()
         QString previousFile = calculatePreviousLogFileName(m_rotationCurFileNumber - 1);
         //ULDBG << "Calculating the file that contains log before this: " << previousFile;
         int pos = m_lastUsedFilenames.indexOf(previousFile);
-        //ULDBG << "found " << m_currentLogFilename << " in " << m_lastUsedFilenames << " at pos " << pos;
+        //ULDBG << "found " << m_LogFile.fileName() << " in " << m_lastUsedFilenames << " at pos " << pos;
         m_lastUsedFilenames.insert(pos, renamedlogfile);
     } else {
         ULDBG << "NOT INSERTING since it's already there";
@@ -871,7 +866,7 @@ void FileWriter::rotateFileForStrictRotation()
     }
 
     //Set the same logfile to restart logging.
-    changeOutputFile( m_currentLogFilename );
+    changeOutputFile( m_LogFile.fileName() );
 }
 
 
@@ -890,7 +885,7 @@ void FileWriter::rotateFileForTimePolicy()
 
     if (secsPassedSinceLastWrittenLog > 0) {
         ULDBG << "File rotation for TIME policy IS needed";
-        QString previousFile = m_currentLogFilename;
+        QString previousFile = m_LogFile.fileName();
         //we need to reset the rotation index before calculating the new logfile name
         m_rotationCurFileNumber = 0;
         ULDBG << "Currently logging to " << previousFile;
@@ -922,7 +917,7 @@ void FileWriter::rotateFileForTimePolicy()
 void
 FileWriter::rotateFilesIfNeeded()
 {
-    ULDBG << "Checking if file " << m_currentLogFilename << " needs to be rotated";
+    ULDBG << "Checking if file " << m_LogFile.fileName() << " needs to be rotated";
     //first we check if we need to change the file due to time rotation
     if (m_Config.timeRotationPolicy != UNQL::NoTimeRotation) {
         ULDBG << "Checking if File rotation is needed due to TIME policy...";
@@ -947,7 +942,7 @@ FileWriter::rotateFilesIfNeeded()
             ULDBG << "Filesize checking is disabled... ignoring";
         } else {
             ULDBG << "File rotation due to SIZE NOT needed: accepted size is " << m_Config.maxFileSize << "MB and file "
-                  << m_currentLogFilename << " is big " << m_LogFile.size() << " bytes ("<<  (m_LogFile.size() / 1E6) << "MB)";
+                  << m_LogFile.fileName() << " is big " << m_LogFile.size() << " bytes ("<<  (m_LogFile.size() / 1E6) << "MB)";
         }
     }
 }
