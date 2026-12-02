@@ -17,6 +17,50 @@
 #include "NrFileCompressor.h"
 #include <TimeUtils.h>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#endif
+
+/*
+  Writes i_data at the current end of the log file and returns the number of bytes written, -1 on error.
+  On Windows, Qt opens a file for QIODevice::Append with ordinary write access and moves to the end only once, when the
+  file is opened: two FileWriters on the same file (two UniqLogger instances, or two processes) would then write at
+  their own positions and overwrite each other's lines. On Linux and macOS Qt passes O_APPEND and every write goes to
+  the end. So on Windows each write is passed to WriteFile with the end-of-file offset (0xFFFFFFFF in both offset
+  fields), which Microsoft documents as "functionally equivalent to previously calling the CreateFile function to open
+  hFile using FILE_APPEND_DATA access". The file itself keeps Qt's normal open: a handle opened with FILE_APPEND_DATA
+  only is not recovered by Windows after the connection to a network share drops (every later write fails with
+  ERROR_UNEXP_NET_ERR), while a handle with ordinary write access is reconnected and loses nothing.
+  The data bypasses the QFile buffer: m_LogFile must not be written with QFile::write() as well.
+  */
+static qint64 appendToLogFile(QFile &io_file, const QByteArray &i_data)
+{
+#ifdef Q_OS_WIN
+    const int fd = io_file.handle();
+    if (fd == -1)
+        return -1;
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    OVERLAPPED ov = {};
+    ov.Offset = 0xFFFFFFFF;
+    ov.OffsetHigh = 0xFFFFFFFF;
+    DWORD written = 0;
+    if (!WriteFile(h, i_data.constData(), static_cast<DWORD>(i_data.size()), &written, &ov))
+        return -1;
+    return written;
+#else
+    return io_file.write(i_data);
+#endif
+}
+
 FileWriter::FileWriter(const WriterConfig &wc)
     : LogWriter(wc)
     , m_rotationCurFileNumber(0)
@@ -427,7 +471,7 @@ FileWriter::priv_writeLocked()
                 QString m = lm.message();
                 QString s = m + terminator;
 
-                writtenbytes += m_LogFile.write(s.toUtf8());
+                writtenbytes += appendToLogFile(m_LogFile, s.toUtf8());
             }
         m_LogFile.flush();
     mutex.unlock();

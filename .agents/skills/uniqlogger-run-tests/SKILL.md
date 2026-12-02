@@ -33,6 +33,24 @@ Run each program from its own folder in the build tree (the tests write their fi
   Linux; release links `libUniqLogger`. `tests_common.pri` adds the library folder and the rpath only on macOS and
   Windows: on Linux you may need `LD_LIBRARY_PATH` and `-L` (not verified).
 - On Windows the tests compile the internal classes they need into the test, because the DLL does not export them.
+- Windows command line (`cmd`, nmake), traps seen 2026-12-02 with MSVC 2022 and Qt 6.8.6:
+  - in a one-line `cmd /c "... & ..."`, `%PATH%` is expanded before `vcvars64.bat` runs, so a later
+    `set PATH=...;%PATH%` drops the compiler: use `cmd /v:on` and `!PATH!`, or a `.bat` file;
+  - with delayed expansion on, `!` inside a command (e.g. a PowerShell `-c` with `!x`) is eaten: put such code in a
+    `.ps1` file run with `-File`;
+  - `copy /b <full path> +,,` (the usual "touch") writes a copy into the current folder instead of touching the file,
+    and `copy /y` keeps the old time: nmake then rebuilds nothing. Touch with PowerShell
+    (`(Get-Item f).LastWriteTime = Get-Date`) and rebuild the tests too after a change of a header such as
+    `FileWriter.h` (`TestFileWriterRotationScenarios` subclasses `FileWriter`);
+  - the library's multi-line messages (the writer configuration) have bare `\n` inside them: on Windows only the
+    message terminators are `\r\n`.
+- Windows network share (manual check, after a change of how `FileWriter` opens or writes its file): run the test
+  programs from a folder on a share (`pushd \\localhost\C$\<folder>` maps a drive letter to it; `prlctl exec` runs
+  as SYSTEM and can use the admin share), and give a logger a UNC path. For a connection drop, log one line every
+  100 ms to a file on a temporary share (`net share <name>=<folder> /GRANT:Everyone,FULL`, administrator) while another
+  command removes it (`net share <name> /delete /y`, which closes the open files) and creates it again; then check
+  that every line is in the file, and remove the share. Seen 2026-12-02: a handle opened with `FILE_APPEND_DATA` only
+  is not reconnected (every later write fails with error 59), a handle with ordinary write access is.
 - `TestRegressionCoverage` includes `lib/config.pri`: its network and database cases exist only when the same
   switches (`ENABLE_UNQL_NETLOG`, `ENABLE_UNQL_DBLOG`) were used for the library. A mismatch fails at link time or
   silently drops the cases: compare the number of test functions run with the expected one.

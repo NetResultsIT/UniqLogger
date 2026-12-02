@@ -26,8 +26,10 @@ mutexes may be taken. The rules for agents are in skill `uniqlogger-dev-workflow
   so the deletion happens after the call returns. For example a `DbWriter` deletes its database handler, whose own
   logger keeps `NRDBH.log` open, only then.
 - Two `UniqLogger` instances never share a writer: two instances logging to one file use two writers on that file.
-  On Windows their lines overwrite each other, because Qt's `QIODevice::Append` moves to the end of the file only
-  when the file is opened (on Linux and macOS each write goes to the end). Do not do that on Windows.
+  Every write goes to the end of the file on all platforms (on Windows the file writer passes each message to
+  `WriteFile` with the end-of-file offset, because Qt's `QIODevice::Append` moves to the end only when the file is
+  opened), so their lines are kept; but the two writers rotate the file independently, so do not use rotation settings for a file
+  shared by two instances.
 
 ## Mutexes
 All are `QMutex`, none recursive: a thread that takes one it already holds deadlocks.
