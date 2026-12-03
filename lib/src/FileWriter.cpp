@@ -6,6 +6,7 @@
 
 #include "FileWriter.h"
 
+#include <algorithm>
 #include <QStringList>
 #include <QTime>
 #include <QFileInfo>
@@ -513,6 +514,19 @@ int FileWriter::rotationSecondsForTimePolicy(UNQL::FileRotationTimePolicyType ti
 }
 
 
+namespace {
+
+//a leftover found in the log folder, with what is needed to sort it by age
+struct LeftoverFile
+{
+    QString name;
+    QDateTime date;
+    int index; //the numbering index of the name, 0 when there is none
+};
+
+}
+
+
 /*!
  * \brief FileWriter::removeLeftoversFromPreviousRun
  * If the application using UniqLogger stops / crashes for any reason and then is restarted there might
@@ -522,13 +536,25 @@ int FileWriter::rotationSecondsForTimePolicy(UNQL::FileRotationTimePolicyType ti
  * Leftovers compressed by a previous run are found as well (gzip keeps the name, zip replaces the ':' of the time with '_'
  * on Linux and macOS). The whole file name must match: the base name and the extension of the logfile literally, then
  * nothing but the extension of a compressed file.
- * \todo this removes just old files, we do not take into account the possible numbering index i.e. log-DATE-N.txt
+ * The rotation keeps maxFileNum files, so the leftovers are kept to that number: with maxFileNum 0 (keep every file)
+ * no leftover is removed. Otherwise the leftovers are sorted from the newest to the oldest (by the date of the name,
+ * then by the numbering index: with StrictRotation the lower index is the newer, with HigherNumbersNewer the higher),
+ * the newest maxFileNum - 1 are kept (the current file is the remaining one) and each other leftover is removed when
+ * it is older than one rotation period. A leftover that is too recent is kept and reported with the INFO level.
+ * \note the current log file is never a candidate. The leftovers that are kept are not added to the list of the used
+ * files of the rotation: the rotation of this run does not remove them, the next start does.
  */
 void FileWriter::removeLeftoversFromPreviousRun()
 {
     //the removal of leftovers makes sense only for time rotation
     if (m_Config.timeRotationPolicy == UNQL::NoTimeRotation)
         return;
+
+    //the rotation keeps every file: there is nothing to remove
+    if (m_Config.maxFileNum == 0) {
+        ULDBG << "maxFileNum is 0, leftovers from a possible previous run are kept";
+        return;
+    }
 
     ULDBG << "Removing leftovers from a possible previous run...";
     LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Removing leftovers from a possible previous run...", LogMessage::getCurrentTstampString());
@@ -537,8 +563,11 @@ void FileWriter::removeLeftoversFromPreviousRun()
     QStringList filelist = QDir(m_LogfileInfo.path).entryList(QDir::Files);
     ULDBG << "Files found in logpath: " << filelist;
 
-    //remove current logfile
-    filelist.removeAll(m_LogFile.fileName());
+    //never touch the current logfile (entryList gives bare names, fileName() the full path)
+    const QString currentName = QFileInfo(m_LogFile.fileName()).fileName();
+    if (filelist.removeAll(currentName) > 0) {
+        ULDBG << "the current logfile " << currentName << " is not a leftover";
+    }
 
     //we try to match the default pattern for the logfiles that is different on windows and linux since we cannot use ":" on windows
     //Note: if the user has changed the default pattern this will not work (see
@@ -556,37 +585,60 @@ void FileWriter::removeLeftoversFromPreviousRun()
     //qDebug() << "RE isvalid: " << re.isValid();
     QString remove_msg = "Removing leftover logfile %1 since %2 secs passed and timerotation policy is %3 meaning we should rotate every %4 seconds.";
     QString leave_msg = "leftover file %1 is deemed too recent to be removed";
-    QString leftovermsg;
-    foreach (QString f, filelist) {
+
+    QList<LeftoverFile> leftovers;
+    for (const QString &f : filelist) {
         QRegularExpressionMatch match = re.match(f);
-        if (match.hasMatch()) {
-            //qDebug() << f << " matched our RE";
-            //qDebug() << match.captured(1);
-            QString datestring = match.captured(1);
+        if (!match.hasMatch())
+            continue;
+        QString datestring = match.captured(1);
 #ifndef WIN32
-            datestring.replace('_', ':'); //the name of a zip archive
+        datestring.replace('_', ':'); //the name of a zip archive
 #endif
-            QDateTime dt = QDateTime::fromString(datestring, DEF_UNQL_TIME_ROTATION_FMT);
-            int seconds_between_dtimes = qAbs(dt.secsTo(getCurrentDateTime()));
-            int should_rotate_every_n_secs = rotationSecondsForTimePolicy(m_Config.timeRotationPolicy);
-            if (seconds_between_dtimes > should_rotate_every_n_secs) {
-                QString filefullpath = m_LogfileInfo.path + "/" + f;
-                leftovermsg = remove_msg.arg(filefullpath).arg(seconds_between_dtimes).arg(m_Config.timeRotationPolicy).arg(should_rotate_every_n_secs);
-                bool b = QFile::remove(filefullpath);
-                if (!b) {
-                    ULDBG << "ERROR ERROR - Could not delete file " << f;
-                    LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Could not remove leftover file " + filefullpath, LogMessage::getCurrentTstampString());
-                    m_logMessageList.append(lm);
-                }
-            } else {
-                leftovermsg = leave_msg.arg(f);
-            }
-            ULDBG << leftovermsg;
-            LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, leftovermsg, LogMessage::getCurrentTstampString());
-            m_logMessageList.append(lm);
-        } else {
-            //qDebug() << f << " DID NOT match our RE";
+        LeftoverFile lf;
+        lf.name = f;
+        lf.date = QDateTime::fromString(datestring, DEF_UNQL_TIME_ROTATION_FMT);
+        //the index has the form "-N": none (an empty capture) is 0
+        lf.index = match.captured(2).mid(1).toInt();
+        leftovers.append(lf);
+    }
+
+    //newest first: by date, then by index (which one is the newer depends on the naming policy)
+    const bool lowerIndexIsNewer = (m_Config.rotationPolicy == UNQL::StrictRotation);
+    std::stable_sort(leftovers.begin(), leftovers.end(), [lowerIndexIsNewer](const LeftoverFile &a, const LeftoverFile &b) {
+        if (a.date != b.date)
+            return a.date > b.date;
+        return lowerIndexIsNewer ? a.index < b.index : a.index > b.index;
+    });
+
+    //the rotation keeps maxFileNum files: the current one and the newest maxFileNum - 1 leftovers
+    const int keepNum = m_Config.maxFileNum - 1;
+    int position = 0;
+    for (const LeftoverFile &lf : leftovers) {
+        if (position++ < keepNum) {
+            ULDBG << "leftover file " << lf.name << " is within the files to keep";
+            continue;
         }
+        QString leftovermsg;
+        UNQL::LogMessagePriorityType level = UNQL::LOG_WARNING;
+        int seconds_between_dtimes = qAbs(lf.date.secsTo(getCurrentDateTime()));
+        int should_rotate_every_n_secs = rotationSecondsForTimePolicy(m_Config.timeRotationPolicy);
+        if (seconds_between_dtimes > should_rotate_every_n_secs) {
+            QString filefullpath = m_LogfileInfo.path + "/" + lf.name;
+            leftovermsg = remove_msg.arg(filefullpath).arg(seconds_between_dtimes).arg(m_Config.timeRotationPolicy).arg(should_rotate_every_n_secs);
+            bool b = QFile::remove(filefullpath);
+            if (!b) {
+                ULDBG << "ERROR ERROR - Could not delete file " << lf.name;
+                LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, "Could not remove leftover file " + filefullpath, LogMessage::getCurrentTstampString());
+                m_logMessageList.append(lm);
+            }
+        } else {
+            leftovermsg = leave_msg.arg(lf.name);
+            level = UNQL::LOG_INFO;
+        }
+        ULDBG << leftovermsg;
+        LogMessage lm(DEF_UNQL_LOG_STR, level, leftovermsg, LogMessage::getCurrentTstampString());
+        m_logMessageList.append(lm);
     }
 }
 

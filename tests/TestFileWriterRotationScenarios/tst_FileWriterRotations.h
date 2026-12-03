@@ -36,6 +36,12 @@ private slots: //switch to public to ignore some
     void testRemoveLeftoversBasenameWithRegexCharacters();
     void testRemoveLeftoversOnlyOfThisBaseName();
     void testRemoveLeftoversWithoutExtension();
+    void testRemoveLeftoversKeepsMaxFileNum();
+    void testRemoveLeftoversKeepsAllWhenMaxFileNumIsZero();
+    void testRemoveLeftoversNeverTouchesCurrentFile();
+    void testRemoveLeftoversTooRecentIsInfo();
+    void testRemoveLeftoversOrderOfNumberedFiles_data();
+    void testRemoveLeftoversOrderOfNumberedFiles();
 
     //Logger::flush() writes on the calling thread: concurrent writes must rotate once
     void testConcurrentWritesRotateOnce();
