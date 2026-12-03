@@ -50,8 +50,8 @@ class LogWriter;
  * it ends (eom, fls or a change of level). A part streamed while the level of its message is not enabled
  * (isLevelEnabled()) and the console is off (printToStdOut(), printToQDebug()) is dropped when it is streamed, a later
  * change of the accepted level or of the console flags does not bring it back. Messages streamed by different threads
- * of one logger may reach the writers in a different order than the order of their end. The console lines are printed
- * one at a time (a process wide mutex).
+ * of one logger may reach the writers in a different order than the order of their end. The printToStdOut() lines are
+ * printed one at a time (a process wide mutex); qDebug() is called without a lock of the library held.
  */
 class ULOG_LIB_API Logger: public QObject
 {

@@ -18,9 +18,10 @@
 
 namespace {
 /*!
- * \brief the mutex that serializes the console output (qDebug() and std::cout) of all loggers
- * It is a leaf: nothing else is taken while it is held, and it is held only around the output itself. The Qt message
- * handler (and so any code the application installed with qInstallMessageHandler) runs under it.
+ * \brief the mutex that serializes the std::cout output of all loggers, so that their lines are not mixed
+ * It is a leaf: nothing else is taken while it is held, and it is held only around the write to std::cout. qDebug() is
+ * called without it: the Qt message handler (code of the application, installed with qInstallMessageHandler) can log
+ * through any logger, also one that prints to the console, and Qt hands each qDebug() message to it whole.
  * A function-local static, so its construction is thread safe.
  */
 QMutex &consoleMutex()
@@ -415,8 +416,9 @@ void Logger::printToStdOut(bool enable)
  * \note the printing will \em not take log priority into account so \em every message will be printed with qDebug()
  * The purpose of this function is to cleanup code during debugging and allow programmers see all the messages that might go into log files
  * directly on console
- * \note the lines of all loggers are printed one at a time: a process wide mutex is held while qDebug() runs, so the Qt
- * message handler (qInstallMessageHandler) is called under it and must not log to a UniqLogger console output itself
+ * \note qDebug() is called without any lock of the library held: a Qt message handler (qInstallMessageHandler) can log
+ * through any logger, also one that prints to the console (a handler that logs through a logger with printToQDebug on
+ * calls itself again)
  * When it is on, the parts streamed with operator<< are kept whatever the level of their message, so that the message can be printed
  */
 void Logger::printToQDebug(bool enable)
@@ -459,11 +461,13 @@ void Logger::printAlsoToConsoleIfRequired(const QString &mess)
     const QString m = prependInstanceTagIfRequired(priv_addThreadPointer(mess));
     const std::string out = m_printToStdOut ? m.toStdString() : std::string();
 
-    QMutexLocker lock(&consoleMutex()); // one line at a time; it is a leaf, and the Qt message handler runs under it
+    // without a lock: the Qt message handler may log through another logger that prints to the console
     if (m_printToQDebug)
         qDebug() << m;
-    if (m_printToStdOut)
+    if (m_printToStdOut) {
+        QMutexLocker lock(&consoleMutex()); // one line at a time; a leaf, no code of the application runs under it
         std::cout << out << std::endl;
+    }
 }
 
 /*!

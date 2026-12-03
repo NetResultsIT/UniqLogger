@@ -415,6 +415,7 @@ private Q_SLOTS:
     void test_streamFromThreadsWholeMessagesInOrder();
     void test_consoleLinesWholeFromThreads();
     void test_purgeWhileStreamingToSharedWriter();
+    void test_messageHandlerLogsToConsoleLogger();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
@@ -2173,6 +2174,104 @@ void TestRegressionCoverage::test_consoleLinesWholeFromThreads()
     removeIfExists(fileName);
     removeIfExists(outName);
 #endif
+}
+
+namespace {
+// A Qt message handler that logs the messages it receives through another logger, as applications that collect the Qt
+// messages in their log do
+class ForwardingHandler
+{
+public:
+    explicit ForwardingHandler(Logger *i_target)
+    {
+        s_target = i_target;
+        m_previous = qInstallMessageHandler(&ForwardingHandler::handler);
+    }
+    ~ForwardingHandler()
+    {
+        qInstallMessageHandler(m_previous);
+        s_target = nullptr;
+    }
+
+private:
+    static void handler(QtMsgType, const QMessageLogContext &, const QString &i_msg)
+    {
+        Logger *target = s_target;
+        if (!target || !i_msg.contains("FWD-"))
+            return;
+        if (i_msg.contains("FWD-LOG"))
+            target->log(UNQL::LOG_INFO, "handled %s", i_msg.toUtf8().constData());
+        else
+            *target << UNQL::LOG_INFO << "handled" << i_msg << UNQL::eom;
+    }
+
+    QtMessageHandler m_previous;
+    static Logger *s_target;
+};
+Logger *ForwardingHandler::s_target = nullptr;
+}
+
+void TestRegressionCoverage::test_messageHandlerLogsToConsoleLogger()
+{
+    // Logger A prints to qDebug; the application's message handler logs that message through logger B, which prints to
+    // stdout. The handler runs inside A's console output: B's console output must not wait for it.
+    const QString fileA = uniqueName("regression_handler_a") + ".log";
+    const QString fileB = uniqueName("regression_handler_b") + ".log";
+    removeIfExists(fileA);
+    removeIfExists(fileB);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_handler"), 1);
+    Logger *a = ul->createFileLogger("HandlerA", fileA, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    Logger *b = ul->createFileLogger("HandlerB", fileB, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    a->printToQDebug(true);
+    b->printToStdOut(true);
+
+    QSemaphore done;
+    bool finished = false;
+    {
+#ifndef Q_OS_WIN
+        const QString outName = uniqueName("regression_handler") + ".out";
+        StdoutToFile redirect(outName); // B's console lines stay out of the test output
+#endif
+        ForwardingHandler forward(b);
+        std::thread worker([a, &done]() {
+            a->log(UNQL::LOG_INFO, "FWD-LOG one");
+            *a << UNQL::LOG_INFO << "FWD-STREAM two" << UNQL::eom;
+            done.release();
+        });
+        finished = done.tryAcquire(1, 5000);
+        if (finished)
+            worker.join();
+        else
+            worker.detach(); // a deadlocked thread cannot be joined: it is left behind, with the loggers it uses
+#ifndef Q_OS_WIN
+        redirect.restore();
+        removeIfExists(outName);
+#endif
+    }
+    QVERIFY2(finished, "a message handler that logs through a console logger deadlocked");
+
+    a->printToQDebug(false);
+    b->printToStdOut(false);
+    a->flush();
+    b->flush();
+    const QString contentA = readFile(fileA);
+    const QString contentB = readFile(fileB);
+    QVERIFY(contentA.contains("FWD-LOG one"));
+    QVERIFY(contentA.contains("FWD-STREAM two"));
+    QCOMPARE(contentB.count("handled"), 2);
+    QVERIFY(contentB.contains("FWD-LOG one"));
+    QVERIFY(contentB.contains("FWD-STREAM two"));
+
+    delete a;
+    delete b;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileA);
+    removeIfExists(fileB);
 }
 
 void TestRegressionCoverage::test_purgeWhileStreamingToSharedWriter()

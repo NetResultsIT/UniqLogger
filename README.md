@@ -44,9 +44,9 @@ before the actual message gets dispatched to the writers.
   another thread's console output or by a writer that is busy. Messages of different threads can reach the file in
   a slightly different order than the order in which they ended; with a time stamp format with milliseconds two
   neighbouring lines can show times out of order. The messages of one thread keep their order.
-- The console lines of all loggers (`printToStdOut`, `printToQDebug`) are printed one at a time. A Qt message handler
-  (`qInstallMessageHandler`) is called while that lock is held: it must not log through a logger that prints to the
-  console.
+- The `printToStdOut` lines of all loggers are printed one at a time, so the lines of different threads are not mixed.
+  `printToQDebug` calls `qDebug()` with no lock of the library held: a Qt message handler (`qInstallMessageHandler`)
+  can log through any logger, also one that prints to the console.
 
 Types that can be streamed with `<<` (each part is separated by the spacing string):
 - text: `const char*`, `QByteArray`, `std::string` and (built with C++17) `std::string_view`, all read as UTF-8; `QString`, `QStringView`,
