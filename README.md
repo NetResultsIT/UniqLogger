@@ -34,7 +34,23 @@ before the actual message gets dispatched to the writers.
 - In a streamed message (`<<`), a new level ends the text streamed so far: `logger << "a" << UNQL::LOG_CRITICAL << "b"
   << UNQL::eom` writes "a" at the earlier level and "b" as `CRITICAL`, each once.
 - `isLevelEnabled(level)` tells whether a message of that level would be sent to the writers, so a caller can skip
-  building expensive arguments. Console printing (`printToStdOut`, `printToQDebug`) does not depend on the level.
+  building expensive arguments. `log()` and `<<` follow the same rule. Console printing (`printToStdOut`,
+  `printToQDebug`) does not depend on the level.
+- `LOG_OFF` is a value for `setVerbosityAcceptedLevel`, not a level for messages: a message with level `LOG_OFF` is
+  never written. Before 1.4.0 `log(UNQL::LOG_OFF, ...)` (or `log()` with the default level `LOG_OFF`) was written with
+  the level name `UNKNOWN`, while `<<` with `LOG_OFF` was already dropped.
+- Since 1.4.0 a part streamed with `<<` while the level of its message is not enabled and the console printing is off
+  is dropped at once, without converting it to text, and `log()` does not format such a message. The arguments are
+  still evaluated by C++ before the call: guard expensive ones with `isLevelEnabled()`. A part dropped this way does
+  not come back if the accepted level or the console printing changes before the message ends.
+- Several threads can stream to one logger: each thread builds its own message. Since 1.4.0 a finished message is
+  printed and handed to the writers without holding the logger's lock, so threads that stream are not held up by
+  another thread's console output or by a writer that is busy. Messages of different threads can reach the file in
+  a slightly different order than the order in which they ended; with a time stamp format with milliseconds two
+  neighbouring lines can show times out of order. The messages of one thread keep their order.
+- The `printToStdOut` lines of all loggers are printed one at a time, so the lines of different threads are not mixed.
+  `printToQDebug` calls `qDebug()` with no lock of the library held: a Qt message handler (`qInstallMessageHandler`)
+  can log through any logger, also one that prints to the console.
 
 Types that can be streamed with `<<` (each part is separated by the spacing string):
 - text: `const char*`, `QByteArray`, `std::string` and (built with C++17) `std::string_view`, all read as UTF-8; `QString`, `QStringView`,
