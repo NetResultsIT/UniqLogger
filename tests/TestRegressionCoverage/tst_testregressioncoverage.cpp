@@ -412,6 +412,8 @@ private Q_SLOTS:
     void test_streamPartAtDisabledLevelIsDropped();
     void test_streamDisabledVariantNotConverted();
     void test_streamLevelGuards();
+    void test_levelRuleSameForHelperLogAndStream_data();
+    void test_levelRuleSameForHelperLogAndStream();
     void test_streamFromThreadsWholeMessagesInOrder();
     void test_consoleLinesWholeFromThreads();
     void test_purgeWhileStreamingToSharedWriter();
@@ -2013,7 +2015,7 @@ void TestRegressionCoverage::test_streamLevelGuards()
     *logger << UNQL::LOG_DBG << "d2" << UNQL::fls; // nothing written, no hang
     *logger << "x3" << UNQL::eom;
 
-    // log(): LOG_MONITOR and LOG_OFF are written, a disabled level is not, FORCED always is
+    // log(): LOG_MONITOR is written, LOG_OFF and a disabled level are not (LOG_OFF since 1.4.0), FORCED always is
     logger->log(UNQL::LOG_MONITOR, "monitor line");
     logger->log(UNQL::LOG_OFF, "off line");
     logger->log(UNQL::LOG_DBG, "dbg disabled");
@@ -2053,7 +2055,7 @@ void TestRegressionCoverage::test_streamLevelGuards()
     QVERIFY2(!contents.contains("streamoff"), qPrintable(contents));
     QVERIFY2(!contents.contains("printed"), qPrintable(contents));
     QVERIFY2(!contents.contains("dbg disabled") && !contents.contains("default disabled"), qPrintable(contents));
-    QVERIFY2(contents.contains("off line"), qPrintable(contents));
+    QVERIFY2(!contents.contains("off line"), qPrintable(contents));
     QVERIFY2(contents.contains("forced line"), qPrintable(contents));
     QVERIFY2(contents.contains("dbg enabled"), qPrintable(contents));
     QVERIFY2(contents.contains("default enabled"), qPrintable(contents));
@@ -2174,6 +2176,52 @@ void TestRegressionCoverage::test_consoleLinesWholeFromThreads()
     removeIfExists(fileName);
     removeIfExists(outName);
 #endif
+}
+
+void TestRegressionCoverage::test_levelRuleSameForHelperLogAndStream_data()
+{
+    QTest::addColumn<int>("accepted");
+    QTest::addColumn<int>("level");
+    const QList<QPair<QString, int>> accepted = {
+        {"INFO", UNQL::LOG_INFO}, {"OFF", UNQL::LOG_OFF}, {"-1000", -1000}};
+    const QList<QPair<QString, int>> levels = {
+        {"OFF", UNQL::LOG_OFF}, {"MONITOR", UNQL::LOG_MONITOR}, {"FORCED", UNQL::LOG_FORCED}, {"-5", -5},
+        {"7", 7}, {"INFO", UNQL::LOG_INFO}, {"DBG", UNQL::LOG_DBG}};
+    for (const auto &a : accepted)
+        for (const auto &l : levels)
+            QTest::newRow(qPrintable(QString("accepted %1, level %2").arg(a.first, l.first))) << a.second << l.second;
+}
+
+void TestRegressionCoverage::test_levelRuleSameForHelperLogAndStream()
+{
+    // isLevelEnabled() tells what log(), log() at the default level and << write: one rule for the three
+    QFETCH(int, accepted);
+    QFETCH(int, level);
+    const QString fileName = uniqueName("regression_level_rule") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_level_rule"), 1);
+    Logger *logger = ul->createFileLogger("LevelRule", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityAcceptedLevel(accepted);
+    logger->setVerbosityDefaultLevel(level);
+
+    const bool enabled = logger->isLevelEnabled(level);
+    logger->log(level, "rule-log %d", 1);
+    logger->log("rule-default %d", 2);
+    *logger << static_cast<UNQL::LogMessagePriorityType>(level) << "rule-stream" << 3 << UNQL::eom;
+    logger->flush();
+
+    const QString contents = readFile(fileName);
+    QCOMPARE(contents.contains("rule-log 1"), enabled);
+    QCOMPARE(contents.contains("rule-default 2"), enabled);
+    QCOMPARE(contents.contains("rule-stream 3"), enabled);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
 }
 
 namespace {

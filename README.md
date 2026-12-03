@@ -34,7 +34,11 @@ before the actual message gets dispatched to the writers.
 - In a streamed message (`<<`), a new level ends the text streamed so far: `logger << "a" << UNQL::LOG_CRITICAL << "b"
   << UNQL::eom` writes "a" at the earlier level and "b" as `CRITICAL`, each once.
 - `isLevelEnabled(level)` tells whether a message of that level would be sent to the writers, so a caller can skip
-  building expensive arguments. Console printing (`printToStdOut`, `printToQDebug`) does not depend on the level.
+  building expensive arguments. `log()` and `<<` follow the same rule. Console printing (`printToStdOut`,
+  `printToQDebug`) does not depend on the level.
+- `LOG_OFF` is a value for `setVerbosityAcceptedLevel`, not a level for messages: a message with level `LOG_OFF` is
+  never written. Before 1.4.0 `log(UNQL::LOG_OFF, ...)` (or `log()` with the default level `LOG_OFF`) was written with
+  the level name `UNKNOWN`, while `<<` with `LOG_OFF` was already dropped.
 - Since 1.4.0 a part streamed with `<<` while the level of its message is not enabled and the console printing is off
   is dropped at once, without converting it to text, and `log()` does not format such a message. The arguments are
   still evaluated by C++ before the call: guard expensive ones with `isLevelEnabled()`. A part dropped this way does

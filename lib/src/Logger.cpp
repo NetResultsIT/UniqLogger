@@ -142,8 +142,8 @@ Logger::getVerbosityDefaultLevel() const
   \param level the level of the message
   \return true if a message of this level is sent to the writers of this logger: LOG_FORCED always, LOG_OFF never,
   any other level when it is not above the accepted level
-  Use it to skip building expensive arguments of a message that would be dropped. Console printing
-  (printToStdOut(), printToQDebug()) is not filtered by level.
+  Use it to skip building expensive arguments of a message that would be dropped. log(), log() at the default level
+  and operator<< all follow it. Console printing (printToStdOut(), printToQDebug()) is not filtered by level.
   \note The stream operators use it: a part streamed with operator<< while the level of its message is not enabled
   and both console outputs are off is dropped at that moment, without being formatted. Raising the accepted level
   afterwards (or switching the console on) does not bring it back; only the parts streamed later are kept.
@@ -515,11 +515,13 @@ formatLogText(const char *i_format, va_list i_args)
   \param priority is the priority level (and string) that will be logged along with the message
   \param mess is the C string containing the message to be logged
   This function uses variadic argument so that the message can be in the printf() formatting
+  \note the message is written when isLevelEnabled(priority) is true, the same rule as operator<<. Since 1.4.0 a message
+  with priority LOG_OFF is not written; before it was written with the level name UNKNOWN.
   */
 void
 Logger::log(int priority, const char* mess, ...)
 {
-    const bool written = priority <= m_logVerbosityAcceptedLevel || priority == UNQL::LOG_FORCED;
+    const bool written = isLevelEnabled(priority);
     if (!written && !m_printToStdOut && !m_printToQDebug) {
         // neither the writers nor the console want the message: do not format it
         ULDBG << "Won't log message " << mess << "because it's priority ("
@@ -555,7 +557,7 @@ Logger::log(int priority, const char* mess, ...)
 void
 Logger::log(const char* mess, ...)
 {
-    const bool written = m_logVerbosityDefaultLevel <= m_logVerbosityAcceptedLevel || m_logVerbosityDefaultLevel == UNQL::LOG_FORCED;
+    const bool written = isLevelEnabled(m_logVerbosityDefaultLevel);
     if (!written && !m_printToStdOut && !m_printToQDebug) {
         // neither the writers nor the console want the message: do not format it
         ULDBG << "Won't log message " << mess << "because it's priority ("
