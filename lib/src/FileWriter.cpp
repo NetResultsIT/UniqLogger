@@ -399,8 +399,10 @@ FileWriter::changeOutputFile(const QString &i_filename)
     if (!m_LogFile.isOpen()) //we were already logging to a file
     {
         ULDBG << "ERROR - Cannot open new logfile " << i_filename;
-        //while the writes fail the retries of every flush would queue this line again: the failure was reported already
+        //every flush retries the open: the failure is reported once, and the first complete write reports the recovery
+        //(see priv_writeLocked()); otherwise each retry would queue this line again, above WriterConfig::maxMessageNum
         if (!m_writeFailing) {
+            m_writeFailing = true;
             LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_CRITICAL, "Cannot open logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
             m_logMessageList.append(lm);
         }

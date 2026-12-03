@@ -48,8 +48,9 @@ private:
         writeToDevice() does nothing, so that a timer tick or a flush cannot reopen it. Guarded by m_writeMutex. */
     bool m_isDormant;
 
-    /*! True from the first failed write of a series to the first complete write after it: the failure is reported once
-        and the "Opened logfile" lines of the reopen retries are not queued again. Guarded by m_writeMutex. */
+    /*! True from the first failed open or write of a series to the first complete write after it: the failure is
+        reported once and the "Cannot open logfile" / "Opened logfile" lines of the reopen retries are not queued again.
+        Guarded by m_writeMutex. */
     bool m_writeFailing;
 
     /*! True when a flush found the queue at its limit (WriterConfig::maxMessageNum): appendMessage() drops the oldest

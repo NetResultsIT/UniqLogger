@@ -90,7 +90,8 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
   ... again" when writing works again. A message written only in part when the failure happened is written again
   whole, so a cut copy of it can appear before the complete one.
 - A file that cannot be opened at all (a missing folder, no permission, a read-only file system) is retried at every
-  flush in the same way, with one `CRITICAL` line.
+  flush in the same way, with one `CRITICAL` line "Cannot open logfile ..." and one line "Writing to logfile ... again"
+  when it can be written.
 - While the file cannot be written, the queued messages stay in memory: about 1 KB per message of 100 to 120
   characters (measured on macOS, 64-bit). A writer holds at most `WriterConfig::maxMessageNum` messages, default
   100000 (about 100 MB): when the queue is full the oldest messages are dropped, and the file writer writes one

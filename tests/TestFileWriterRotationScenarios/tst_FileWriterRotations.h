@@ -117,6 +117,8 @@ private slots: //switch to public to ignore some
     //WriterConfig::maxMessageNum bounds the messages kept while the file cannot be written; 0 keeps them all
     void testQueueLimitWhileWriteFails();
     void testUnlimitedQueueWhenMaxMessageNumIsZero();
+    //a log file that cannot be opened (its folder is missing) is reported once, not at every flush, and recovers
+    void testOpenFailureReportsOnce();
 };
 
 #endif // TST_FILEWRITERROTATIONS_H

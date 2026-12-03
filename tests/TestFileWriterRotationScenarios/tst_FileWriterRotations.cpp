@@ -1755,6 +1755,46 @@ void FileWriterRotations::testUnlimitedQueueWhenMaxMessageNumIsZero()
 }
 
 
+void FileWriterRotations::testOpenFailureReportsOnce()
+{
+    DORMANT_TEST_GUARD();
+    const QString dir = QDir::currentPath() + "/" + m_currentSubFolder + "/missing";
+    const QString path = dir + "/openfail.txt";
+    setOutputFile(path); //the folder does not exist: the file cannot be opened
+    QVERIFY(!isLogFileOpen());
+    appendMessage(testMsg("a"));
+    appendMessage(testMsg("b"));
+    appendMessage(testMsg("c"));
+    for (int i = 0; i < 5; ++i)
+        writeToDevice(); //every flush tries to open the file again
+    QVERIFY(!isLogFileOpen());
+    int queuedReports = 0;
+    {
+        QMutexLocker ml(&mutex);
+        const QList<LogMessage> &queued = m_logMessageList; //const: no detach (qAsConst is deprecated in Qt 6)
+        for (const LogMessage &lm : queued)
+            if (lm.message().contains("Cannot open logfile"))
+                ++queuedReports;
+    }
+    QCOMPARE(queuedReports, 1);
+
+    QVERIFY(QDir().mkpath(dir));
+    writeToDevice();
+    appendMessage(testMsg("d"));
+    writeToDevice();
+    const QStringList lines = fileLines(path);
+    const QString content = readWholeFile(path);
+    QCOMPARE(content.count("Cannot open logfile"), 1);
+    QCOMPARE(content.count("Writing to logfile"), 1);
+    for (const char *t : {"a", "b", "c", "d"})
+        QCOMPARE(lineCount(lines, t), 1);
+    QVERIFY(lineIndex(lines, "a") < lineIndex(lines, "b"));
+    QVERIFY(lineIndex(lines, "b") < lineIndex(lines, "c"));
+    QVERIFY(lineIndex(lines, "c") < lineIndex(lines, "d"));
+}
+
+
+
 QTEST_GUILESS_MAIN(FileWriterRotations)
 
 // the pattern "moc_*" is for when Q_OBJECT macro in a .h file (and included by Makefile)
