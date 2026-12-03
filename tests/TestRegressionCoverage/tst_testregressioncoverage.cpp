@@ -18,12 +18,18 @@
 #include <QThread>
 
 #include <atomic>
+#include <chrono>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#ifndef Q_OS_WIN
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <FileWriter.h>
 #include <Logger.h>
@@ -401,6 +407,14 @@ private Q_SLOTS:
     void test_getWriterIsNotReservedUntilAttached();
     void test_concurrentCreateFileLoggerSameFileDifferentConfig();
     void test_purgeWhileCreatingFileLoggers();
+    void test_streamPartNotBlockedByConsoleOfAnotherThread();
+    void test_streamPartAtDisabledLevelIsDropped_data();
+    void test_streamPartAtDisabledLevelIsDropped();
+    void test_streamDisabledVariantNotConverted();
+    void test_streamLevelGuards();
+    void test_streamFromThreadsWholeMessagesInOrder();
+    void test_consoleLinesWholeFromThreads();
+    void test_purgeWhileStreamingToSharedWriter();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
@@ -1681,6 +1695,564 @@ void TestRegressionCoverage::test_purgeWhileCreatingFileLoggers()
     for (const QString &f : files)
         QFile::remove(f);
     QVERIFY2(missing == 0, qPrintable(QString("%1 files without their line, first: %2").arg(missing).arg(firstMissing)));
+}
+
+// A type that QVariant converts to a string through a registered converter that counts its calls
+struct UnqlCountedConversion
+{
+    int value = 0;
+};
+Q_DECLARE_METATYPE(UnqlCountedConversion)
+
+namespace {
+std::atomic<int> g_conversionCalls(0);
+
+// Installs a Qt message handler for its lifetime and restores the previous one. It keeps the messages it saw and,
+// for a message that contains the blocking token, signals g_printing and waits on g_release (up to 10 s).
+class MessageCapture
+{
+public:
+    explicit MessageCapture(const QString &i_blockToken = QString(), QSemaphore *i_printing = nullptr,
+                            QSemaphore *i_release = nullptr)
+    {
+        s_blockToken = i_blockToken;
+        s_printing = i_printing;
+        s_release = i_release;
+        s_messages.clear();
+        m_previous = qInstallMessageHandler(&MessageCapture::handler);
+    }
+    ~MessageCapture()
+    {
+        qInstallMessageHandler(m_previous);
+        s_printing = nullptr;
+        s_release = nullptr;
+    }
+    QStringList messages() const
+    {
+        QMutexLocker lock(&s_mutex);
+        return s_messages;
+    }
+    bool contains(const QString &i_text) const
+    {
+        return messages().join('\n').contains(i_text);
+    }
+
+private:
+    static void handler(QtMsgType, const QMessageLogContext &, const QString &i_msg)
+    {
+        {
+            QMutexLocker lock(&s_mutex);
+            s_messages << i_msg;
+        }
+        if (!s_blockToken.isEmpty() && i_msg.contains(s_blockToken) && s_printing && s_release) {
+            s_printing->release();
+            s_release->tryAcquire(1, 10000);
+        }
+    }
+
+    QtMessageHandler m_previous;
+    static QMutex s_mutex;
+    static QStringList s_messages;
+    static QString s_blockToken;
+    static QSemaphore *s_printing;
+    static QSemaphore *s_release;
+};
+QMutex MessageCapture::s_mutex;
+QStringList MessageCapture::s_messages;
+QString MessageCapture::s_blockToken;
+QSemaphore *MessageCapture::s_printing = nullptr;
+QSemaphore *MessageCapture::s_release = nullptr;
+
+// Streams one value of the type named by i_row into i_logger
+void streamValueOfRow(Logger &i_logger, const QString &i_row)
+{
+    if (i_row == "int") i_logger << int(-11);
+    else if (i_row == "unsigned") i_logger << 12u;
+    else if (i_row == "long") i_logger << -13L;
+    else if (i_row == "unsigned long") i_logger << 14UL;
+    else if (i_row == "qint64") i_logger << qint64(-15);
+    else if (i_row == "quint64") i_logger << quint64(16);
+    else if (i_row == "double") i_logger << 17.5;
+    else if (i_row == "float") i_logger << 18.5f;
+    else if (i_row == "bool") i_logger << true;
+    else if (i_row == "char") i_logger << 'c';
+    else if (i_row == "const char*") i_logger << "constchar";
+    else if (i_row == "QString") i_logger << QString("qstring");
+    else if (i_row == "QStringView") i_logger << QStringView(QStringLiteral("qstringview"));
+    else if (i_row == "QLatin1String") i_logger << QLatin1String("latin1");
+    else if (i_row == "QChar") i_logger << QChar('q');
+    else if (i_row == "char16_t") i_logger << char16_t(u'w');
+    else if (i_row == "const char16_t*") i_logger << u"utf16text";
+    else if (i_row == "QByteArray") i_logger << QByteArray("bytearray");
+    else if (i_row == "const void*") i_logger << reinterpret_cast<const void *>(0x1234);
+    else if (i_row == "nullptr") i_logger << nullptr;
+    else if (i_row == "QVariant") i_logger << QVariant(QStringLiteral("variant"));
+    else if (i_row == "QStringList") i_logger << QStringList{"listA", "listB"};
+    else if (i_row == "std::string") i_logger << std::string("stdstring");
+    else if (i_row == "QList<int>") i_logger << QList<int>{21, 22};
+    else if (i_row == "QMap<QString,int>") i_logger << QMap<QString, int>{{"mapkey", 23}};
+}
+
+#ifndef Q_OS_WIN
+// Redirects file descriptor 1 to a file for its lifetime
+class StdoutToFile
+{
+public:
+    explicit StdoutToFile(const QString &i_path)
+    {
+        fflush(stdout);
+        std::cout.flush();
+        m_saved = ::dup(1);
+        const int fd = ::open(i_path.toLocal8Bit().constData(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            ::dup2(fd, 1);
+            ::close(fd);
+            m_ok = true;
+        }
+    }
+    ~StdoutToFile() { restore(); }
+    bool ok() const { return m_ok && m_saved >= 0; }
+    void restore()
+    {
+        if (m_saved < 0)
+            return;
+        fflush(stdout);
+        std::cout.flush();
+        ::dup2(m_saved, 1);
+        ::close(m_saved);
+        m_saved = -1;
+    }
+
+private:
+    int m_saved = -1;
+    bool m_ok = false;
+};
+#endif
+}
+
+void TestRegressionCoverage::test_streamPartNotBlockedByConsoleOfAnotherThread()
+{
+    // Thread A finishes a message while the Qt message handler (called by qDebug) is busy. Thread B streaming a part
+    // of its own message to the same logger must not wait for it.
+    const QString fileName = uniqueName("regression_console_block") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_console_block"), 1);
+    Logger *logger = ul->createFileLogger("ConsoleBlock", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->printToQDebug(true);
+
+    QSemaphore aPrinting, releaseA, bDone, bFinish;
+    bool bArrived = false;
+    {
+        MessageCapture capture(QStringLiteral("BLOCK-A"), &aPrinting, &releaseA);
+        std::thread a([&]() {
+            *logger << "BLOCK-A" << UNQL::eom;
+        });
+        const bool aIsPrinting = aPrinting.tryAcquire(1, 10000);
+        std::thread b;
+        if (aIsPrinting) {
+            b = std::thread([&]() {
+                *logger << UNQL::LOG_INFO << "b";
+                bDone.release();
+                bFinish.tryAcquire(1, 10000);
+                *logger << UNQL::eom;
+            });
+            bArrived = bDone.tryAcquire(1, 2000);
+        }
+        releaseA.release();
+        bFinish.release();
+        a.join();
+        if (b.joinable())
+            b.join();
+        QVERIFY2(aIsPrinting, "thread A never reached the message handler");
+    }
+    QVERIFY2(bArrived, "streaming a part blocked while another thread printed to the console");
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamPartAtDisabledLevelIsDropped_data()
+{
+    QTest::addColumn<QString>("row");
+    QTest::addColumn<QString>("text");
+    QTest::newRow("int") << "int" << "-11";
+    QTest::newRow("unsigned") << "unsigned" << "12";
+    QTest::newRow("long") << "long" << "-13";
+    QTest::newRow("unsigned long") << "unsigned long" << "14";
+    QTest::newRow("qint64") << "qint64" << "-15";
+    QTest::newRow("quint64") << "quint64" << "16";
+    QTest::newRow("double") << "double" << "17.5";
+    QTest::newRow("float") << "float" << "18.5";
+    QTest::newRow("bool") << "bool" << "true";
+    QTest::newRow("char") << "char" << "c";
+    QTest::newRow("const char*") << "const char*" << "constchar";
+    QTest::newRow("QString") << "QString" << "qstring";
+    QTest::newRow("QStringView") << "QStringView" << "qstringview";
+    QTest::newRow("QLatin1String") << "QLatin1String" << "latin1";
+    QTest::newRow("QChar") << "QChar" << "q";
+    QTest::newRow("char16_t") << "char16_t" << "w";
+    QTest::newRow("const char16_t*") << "const char16_t*" << "utf16text";
+    QTest::newRow("QByteArray") << "QByteArray" << "bytearray";
+    QTest::newRow("const void*") << "const void*" << "0x1234";
+    QTest::newRow("nullptr") << "nullptr" << "0x0";
+    QTest::newRow("QVariant") << "QVariant" << "variant";
+    QTest::newRow("QStringList") << "QStringList" << "listA listB";
+    QTest::newRow("std::string") << "std::string" << "stdstring";
+    QTest::newRow("QList<int>") << "QList<int>" << "21 22";
+    QTest::newRow("QMap<QString,int>") << "QMap<QString,int>" << "mapkey";
+}
+
+void TestRegressionCoverage::test_streamPartAtDisabledLevelIsDropped()
+{
+    // A part streamed while its level is not enabled (and the console is off) is dropped when it is streamed: raising
+    // the accepted level afterwards does not bring it back, only the parts streamed later are written.
+    QFETCH(QString, row);
+    QFETCH(QString, text);
+    const QString fileName = uniqueName("regression_dropped_part") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_dropped_part"), 1);
+    Logger *logger = ul->createFileLogger("DroppedPart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+
+    *logger << UNQL::LOG_DBG;
+    streamValueOfRow(*logger, row);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_DBG);
+    *logger << "tail" << UNQL::eom;
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "DroppedPart");
+    QVERIFY2(messages == QStringList{"[DEBUG] tail"}, qPrintable(text + ": " + messages.join(" | ") + "\n" + contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamDisabledVariantNotConverted()
+{
+    static bool registered = QMetaType::registerConverter<UnqlCountedConversion, QString>(
+        [](const UnqlCountedConversion &i_value) {
+            ++g_conversionCalls;
+            return QStringLiteral("converted%1").arg(i_value.value);
+        });
+    QVERIFY(registered);
+    UnqlCountedConversion custom;
+    custom.value = 5;
+
+    const QString fileName = uniqueName("regression_variant_conv") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_variant_conv"), 1);
+    Logger *logger = ul->createFileLogger("VariantConv", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+
+    // disabled level, console off: not converted, not written
+    g_conversionCalls = 0;
+    *logger << UNQL::LOG_DBG << QVariant::fromValue(custom) << UNQL::eom;
+    QCOMPARE(g_conversionCalls.load(), 0);
+
+    // disabled level, console on: converted and printed, not written
+    {
+        MessageCapture capture;
+        logger->printToQDebug(true);
+        g_conversionCalls = 0;
+        *logger << UNQL::LOG_DBG << QVariant::fromValue(custom) << UNQL::eom;
+        logger->printToQDebug(false);
+        QCOMPARE(g_conversionCalls.load(), 1);
+        QVERIFY2(capture.contains("converted5"), qPrintable(capture.messages().join(" | ")));
+    }
+
+    // enabled level: converted and written
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_DBG);
+    g_conversionCalls = 0;
+    *logger << UNQL::LOG_DBG << QVariant::fromValue(custom) << UNQL::eom;
+    QCOMPARE(g_conversionCalls.load(), 1);
+    ul->flushAllWriters();
+    const QStringList messages = messagesOfModule(readFile(fileName), "VariantConv");
+    QVERIFY2(messages == QStringList{"[DEBUG] converted5"}, qPrintable(messages.join(" | ")));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamLevelGuards()
+{
+    const QString fileName = uniqueName("regression_level_guards") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_level_guards"), 1);
+    Logger *logger = ul->createFileLogger("LevelGuards", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+
+    // a stream without a level is INFO whatever the default level of log() is; the level goes back to INFO after eom
+    logger->setVerbosityDefaultLevel(UNQL::LOG_DBG);
+    *logger << "x1" << UNQL::eom;
+    *logger << UNQL::LOG_DBG << "d1" << UNQL::eom;
+    *logger << "x2" << UNQL::eom;
+    QCOMPARE(logger->getVerbosityLevel(), static_cast<int>(UNQL::LOG_DBG)); // no buffer: the default level
+    *logger << UNQL::LOG_DBG << "d2" << UNQL::fls; // nothing written, no hang
+    *logger << "x3" << UNQL::eom;
+
+    // log(): LOG_MONITOR and LOG_OFF are written, a disabled level is not, FORCED always is
+    logger->log(UNQL::LOG_MONITOR, "monitor line");
+    logger->log(UNQL::LOG_OFF, "off line");
+    logger->log(UNQL::LOG_DBG, "dbg disabled");
+    logger->log("default disabled"); // default level DBG, disabled
+    logger->log(UNQL::LOG_FORCED, "forced line");
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_DBG);
+    logger->log(UNQL::LOG_DBG, "dbg enabled");
+    logger->log("default enabled");
+    logger->setVerbosityDefaultLevel(UNQL::LOG_FORCED);
+    logger->setVerbosityAcceptedLevel(UNQL::LOG_INFO);
+    logger->log("default forced");
+    logger->setVerbosityDefaultLevel(UNQL::LOG_INFO);
+
+    // console on: LOG_OFF streamed and a disabled default level of log() are printed, not written
+    {
+        MessageCapture capture;
+        logger->printToQDebug(true);
+        *logger << UNQL::LOG_OFF << "streamoff" << UNQL::eom;
+        logger->setVerbosityDefaultLevel(UNQL::LOG_DBG);
+        logger->log("printed default %d", 1);
+        logger->log(UNQL::LOG_DBG, "printed priority %d", 2);
+        logger->printToQDebug(false);
+        const QString all = capture.messages().join('\n');
+        QVERIFY2(all.contains("streamoff"), qPrintable(all));
+        QVERIFY2(all.contains("printed default 1"), qPrintable(all));
+        QVERIFY2(all.contains("printed priority 2"), qPrintable(all));
+    }
+    ul->flushAllWriters();
+
+    const QString contents = readFile(fileName);
+    const QStringList messages = messagesOfModule(contents, "LevelGuards");
+    const QStringList expectedStart = QStringList()
+        << "[INFO] x1" << "[INFO] x2" << "[INFO] x3"
+        << "[MONITOR] monitor line";
+    QVERIFY2(messages.mid(0, 4) == expectedStart, qPrintable(messages.join(" | ")));
+    QVERIFY2(!contents.contains("d1") && !contents.contains("d2"), qPrintable(contents));
+    QVERIFY2(!contents.contains("streamoff"), qPrintable(contents));
+    QVERIFY2(!contents.contains("printed"), qPrintable(contents));
+    QVERIFY2(!contents.contains("dbg disabled") && !contents.contains("default disabled"), qPrintable(contents));
+    QVERIFY2(contents.contains("off line"), qPrintable(contents));
+    QVERIFY2(contents.contains("forced line"), qPrintable(contents));
+    QVERIFY2(contents.contains("dbg enabled"), qPrintable(contents));
+    QVERIFY2(contents.contains("default enabled"), qPrintable(contents));
+    QVERIFY2(contents.contains("default forced"), qPrintable(contents));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_streamFromThreadsWholeMessagesInOrder()
+{
+    const int threads = 8;
+    const int perThread = 2000;
+    const QString fileName = uniqueName("regression_stream_threads") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_stream_threads"), 1);
+    Logger *logger = ul->createFileLogger("StreamThreads", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    std::vector<std::thread> workers;
+    for (int t = 0; t < threads; ++t) {
+        workers.emplace_back([logger, t, perThread]() {
+            for (int i = 0; i < perThread; ++i)
+                *logger << QString("thr%1").arg(t) << "msg" << i << "end" << UNQL::eom;
+        });
+    }
+    for (std::thread &w : workers)
+        w.join();
+    ul->flushAllWriters();
+
+    const QStringList messages = messagesOfModule(readFile(fileName), "StreamThreads");
+    QCOMPARE(messages.size(), threads * perThread);
+    std::vector<int> next(threads, 0);
+    const QRegularExpression re("^\\[INFO\\] thr(\\d+) msg (\\d+) end$");
+    int bad = 0;
+    QString firstBad;
+    for (const QString &m : messages) {
+        const QRegularExpressionMatch match = re.match(m);
+        bool good = match.hasMatch();
+        if (good) {
+            const int t = match.captured(1).toInt();
+            const int i = match.captured(2).toInt();
+            good = t >= 0 && t < threads && i == next[t];
+            if (good)
+                ++next[t];
+        }
+        if (!good) {
+            ++bad;
+            if (firstBad.isEmpty())
+                firstBad = m;
+        }
+    }
+    for (int t = 0; t < threads; ++t)
+        QCOMPARE(next[t], perThread);
+    QVERIFY2(bad == 0, qPrintable(QString("%1 bad messages, first: %2").arg(bad).arg(firstBad)));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_consoleLinesWholeFromThreads()
+{
+#ifdef Q_OS_WIN
+    QSKIP("redirects file descriptor 1 with dup2");
+#else
+    const int threads = 4;
+    const int perThread = 500;
+    const QString fileName = uniqueName("regression_console_lines") + ".log";
+    const QString outName = uniqueName("regression_console_lines") + ".out";
+    removeIfExists(fileName);
+    removeIfExists(outName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_console_lines"), 1);
+    Logger *logger = ul->createFileLogger("ConsoleLines", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->printToStdOut(true);
+
+    {
+        StdoutToFile redirect(outName);
+        QVERIFY(redirect.ok());
+        std::vector<std::thread> workers;
+        for (int t = 0; t < threads; ++t) {
+            workers.emplace_back([logger, t, perThread]() {
+                for (int i = 0; i < perThread; ++i)
+                    *logger << QString("con%1").arg(t) << "msg" << i << "end" << UNQL::eom;
+            });
+        }
+        for (std::thread &w : workers)
+            w.join();
+        redirect.restore();
+    }
+    logger->printToStdOut(false);
+
+    QStringList lines = readFile(outName).split('\n');
+    lines.removeAll(QString());
+    QCOMPARE(lines.size(), threads * perThread);
+    const QRegularExpression re("^con(\\d+) msg (\\d+) end$");
+    int bad = 0;
+    QString firstBad;
+    for (const QString &line : lines) {
+        if (!re.match(line).hasMatch()) {
+            ++bad;
+            if (firstBad.isEmpty())
+                firstBad = line;
+        }
+    }
+    QVERIFY2(bad == 0, qPrintable(QString("%1 lines are not whole messages, first: %2").arg(bad).arg(firstBad)));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+    removeIfExists(outName);
+#endif
+}
+
+void TestRegressionCoverage::test_purgeWhileStreamingToSharedWriter()
+{
+    // Threads stream to a logger while another logger on the same writer is created and deleted and the dormant writers
+    // are purged all the time (a workload for the sanitizers): no crash, every message of the streaming logger is written.
+    const QString fileName = uniqueName("regression_stream_purge") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_stream_purge"), 2);
+    Logger *logger = ul->createFileLogger("StreamPurge", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    const int threads = 2;
+    std::atomic<bool> stop(false);
+    std::atomic<int> failures(0);
+    std::vector<int> counts(threads, 0);
+    std::vector<std::thread> streamers;
+    for (int t = 0; t < threads; ++t) {
+        streamers.emplace_back([&, t]() {
+            int i = 0;
+            while (!stop.load()) {
+                *logger << QString("sp%1").arg(t) << "msg" << i << UNQL::eom;
+                ++i;
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            }
+            counts[t] = i;
+        });
+    }
+    std::thread churn([&]() {
+        while (!stop.load()) {
+            int okOther = UNQL::UnqlErrorNoError;
+            Logger *other = ul->createFileLogger("Other", fileName, wc, okOther);
+            if (!other)
+                ++failures;
+            else
+                other->log(UNQL::LOG_INFO, "other");
+            delete other;
+        }
+    });
+    std::thread purger([&]() {
+        while (!stop.load()) {
+            ul->purgeUnusedWriters();
+            std::this_thread::yield();
+        }
+    });
+    QTest::qWait(1000);
+    stop = true;
+    for (std::thread &s : streamers)
+        s.join();
+    churn.join();
+    purger.join();
+    ul->flushAllWriters();
+
+    QCOMPARE(failures.load(), 0);
+    const QStringList messages = messagesOfModule(readFile(fileName), "StreamPurge");
+    std::vector<int> next(threads, 0);
+    const QRegularExpression re("^\\[INFO\\] sp(\\d+) msg (\\d+)$");
+    int bad = 0;
+    for (const QString &m : messages) {
+        const QRegularExpressionMatch match = re.match(m);
+        if (!match.hasMatch())
+            continue;
+        const int t = match.captured(1).toInt();
+        if (t < 0 || t >= threads || match.captured(2).toInt() != next[t])
+            ++bad;
+        else
+            ++next[t];
+    }
+    for (int t = 0; t < threads; ++t) {
+        QVERIFY2(counts[t] > 0, "a streaming thread wrote nothing");
+        QCOMPARE(next[t], counts[t]);
+    }
+    QCOMPARE(bad, 0);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
 }
 
 #ifdef ENABLE_UNQL_NETLOG
