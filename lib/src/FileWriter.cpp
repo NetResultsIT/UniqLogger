@@ -14,6 +14,10 @@
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
+
 #include "NrFileCompressor.h"
 #include <TimeUtils.h>
 
@@ -61,10 +65,43 @@ static qint64 appendToLogFile(QFile &io_file, const QByteArray &i_data)
 #endif
 }
 
+/*!
+  \brief Writes i_data at the end of the log file; returns the number of bytes written, -1 on error
+  */
+qint64 FileWriter::writeBytesToLogFile(const QByteArray &i_data)
+{
+    return appendToLogFile(m_LogFile, i_data);
+}
+
+
+/*!
+  \brief tells whether the file we have open is no longer the file at its path, because another process removed or
+  renamed it (an administrator, logrotate without copytruncate)
+  \note a file truncated in place keeps its identity: it is not "replaced"
+  */
+bool FileWriter::logFileWasReplaced() const
+{
+#ifdef Q_OS_UNIX
+    struct stat openStat;
+    struct stat pathStat;
+    if (::fstat(m_LogFile.handle(), &openStat) != 0)
+        return false;
+    if (::stat(QFile::encodeName(m_LogFile.fileName()).constData(), &pathStat) != 0)
+        return true;
+    return openStat.st_dev != pathStat.st_dev || openStat.st_ino != pathStat.st_ino;
+#else
+    //Qt opens the file without FILE_SHARE_DELETE: no other process can remove or rename it while it is open
+    return false;
+#endif
+}
+
+
 FileWriter::FileWriter(const WriterConfig &wc)
     : LogWriter(wc)
     , m_rotationCurFileNumber(0)
     , m_isDormant(false)
+    , m_writeFailing(false)
+    , m_queueReachedLimit(false)
 {
     m_logfileBaseName = "uniqlogfile.txt";
     m_lastWrittenDateTime = QDateTime::currentDateTime();
@@ -357,16 +394,22 @@ FileWriter::changeOutputFile(const QString &i_filename)
 
     m_LogFile.setFileName(i_filename);
     ULDBG << "Opening new logfile " << i_filename;
-    m_LogFile.open( QIODevice::WriteOnly | QIODevice::Append );
+    //unbuffered, so that write() returns the real result (see priv_writeLocked())
+    m_LogFile.open( QIODevice::WriteOnly | QIODevice::Append | QIODevice::Unbuffered );
     if (!m_LogFile.isOpen()) //we were already logging to a file
     {
         ULDBG << "ERROR - Cannot open new logfile " << i_filename;
-        LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_CRITICAL, "Cannot open logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
-        m_logMessageList.append(lm);
+        //every flush retries the open: the failure is reported once, and the first complete write reports the recovery
+        //(see priv_writeLocked()); otherwise each retry would queue this line again, above WriterConfig::maxMessageNum
+        if (!m_writeFailing) {
+            m_writeFailing = true;
+            LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_CRITICAL, "Cannot open logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
+            m_logMessageList.append(lm);
+        }
         m_LogFile.close();
         //TODO - the fallback case is not very clear, we try to log on the default file...
     }
-    else
+    else if (!m_writeFailing)
     {
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Opened logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
@@ -438,6 +481,7 @@ void
 FileWriter::priv_writeLocked()
 {
     ULDBG << "Writing to file " << m_LogFile.fileName();
+    int writtenbytes = 0;
 
     mutex.lock();
     if (m_logMessageList.isEmpty()) {
@@ -456,27 +500,87 @@ FileWriter::priv_writeLocked()
     }
 
 
+    //the file was removed or renamed by another process (Linux, macOS): our handle points to a file nobody reads
+    if (m_LogFile.isOpen() && logFileWasReplaced()) {
+        const QString name = m_LogFile.fileName();
+        {
+            QMutexLocker ml(&mutex);
+            m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Log file " + name + " was removed or replaced: opening it again", LogMessage::getCurrentTstampString()));
+        }
+        m_LogFile.close();
+        changeOutputFile(calculateNextLogFileName());
+    }
+
+    bool writeFailed = false;
     mutex.lock();
-        int nummsg = m_logMessageList.count();
-        int writtenbytes = 0;
-        for (int i=0; i<nummsg; i++)
-            if (m_LogFile.isOpen()) //we could be in the middle of changing logfile
-            {
-                QString terminator = "\n";
+    //a full queue (WriterConfig::maxMessageNum) means appendMessage() drops the oldest messages: reported in the log
+    //after the next complete write, once per series
+    if (m_Config.maxMessageNum > 0 && m_logMessageList.count() >= m_Config.maxMessageNum)
+        m_queueReachedLimit = true;
 
-    #ifdef WIN32
-                terminator.prepend("\r");
-    #endif
-                LogMessage lm = m_logMessageList.takeFirst();
-                QString m = lm.message();
-                QString s = m + terminator;
-
-                writtenbytes += appendToLogFile(m_LogFile, s.toUtf8());
+    if (m_LogFile.isOpen()) //it could not be opened (see changeOutputFile()): the messages stay queued
+    {
+        const QString terminator =
+#ifdef WIN32
+            "\r\n";
+#else
+            "\n";
+#endif
+        //one batch with every queued message, and where each message ends in it: one write keeps the batch contiguous
+        //when two writers share the file
+        QByteArray batch;
+        QList<qsizetype> endOffsets;
+        const QList<LogMessage> &queued = m_logMessageList; // const: no detach (std::as_const needs C++17, not set for Qt 5)
+        for (const LogMessage &lm : queued) {
+            batch.append((lm.message() + terminator).toUtf8());
+            endOffsets.append(batch.size());
+        }
+        const qint64 written = writeBytesToLogFile(batch);
+        if (written == batch.size()) {
+            m_logMessageList.clear();
+            if (m_writeFailing) {
+                m_writeFailing = false;
+                m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Writing to logfile " + m_LogFile.fileName() + " again", LogMessage::getCurrentTstampString()));
             }
+            if (m_queueReachedLimit) {
+                m_queueReachedLimit = false;
+                m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING,
+                    QString("The queue of messages to write reached its limit of %1 (WriterConfig::maxMessageNum): "
+                            "when it is full, the oldest messages are dropped").arg(m_Config.maxMessageNum),
+                    LogMessage::getCurrentTstampString()));
+            }
+            writtenbytes = int(written);
+        }
+        else {
+            //the messages written whole leave the queue, the others stay in order; a message written in part is written
+            //again whole when the file can be written again (its first part stays in the file)
+            const qint64 ok = qMax<qint64>(written, 0);
+            int done = 0;
+            while (done < endOffsets.size() && endOffsets.at(done) <= ok)
+                ++done;
+            m_logMessageList.erase(m_logMessageList.begin(), m_logMessageList.begin() + done);
+            writtenbytes = int(ok);
+            writeFailed = true;
+            const QString name = m_LogFile.fileName();
+            if (!m_writeFailing) {
+                m_writeFailing = true;
+                QString reason = m_LogFile.errorString();
+                if (reason.isEmpty() || m_LogFile.error() == QFileDevice::NoError)
+                    reason = "write failed";
+                m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_CRITICAL, "Cannot write to logfile " + name + ": " + reason + "; messages are kept and written when the file can be written again", LogMessage::getCurrentTstampString()));
+            }
+            //the next call reopens the file
+            m_LogFile.close();
+        }
+    }
+    if (!writeFailed)
         m_LogFile.flush();
     mutex.unlock();
 
     ULDBG << "wrote " << writtenbytes << " on " << m_LogFile.fileName();
+
+    if (writeFailed)
+        return; //no rotation after a failed write: the file is closed and the messages are queued
 
     rotateFilesIfNeeded();
 }

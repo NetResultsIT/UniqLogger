@@ -106,6 +106,11 @@ for these runs: everything goes on the qmake command line. Seen working 2026-12-
 - Every program ends with `Totals: N passed, M failed, K skipped`. Report these lines, not "it passed".
 - A program that crashes or hangs prints no `Totals:` line: that is a failure, and a hang usually means a writer
   thread did not stop.
+- macOS: every program that links the library dies at start with `Killed: 9` (no output, exit code 137) after the
+  library was rebuilt, while `TestTimeUtilsTicking` (which does not link it) still runs. The post-link step copied the
+  new library over the old file in `lib/last_build` in place, and the system kept the old signature of that file
+  (seen 2026-12-02, Qt 6.8.6, macOS 26). Replace the file with a new one: copy `lib/build/<kit>/debug/bin/<lib>` to
+  `lib/last_build/<lib>.new`, then `mv -f` it over `lib/last_build/<lib>`.
 - Compare with a baseline: run the same programs on the unchanged branch before you change code, and report both.
 - Leftover files from a failed run (log files, `.zip`, `.gz` in the test folder) can fail the next run: delete the
   ones the run created, by explicit path.
