@@ -36,6 +36,18 @@ private slots: //switch to public to ignore some
     void testRemoveLeftoversBasenameWithRegexCharacters();
     void testRemoveLeftoversOnlyOfThisBaseName();
     void testRemoveLeftoversWithoutExtension();
+    void testRemoveLeftoversKeepsMaxFileNum();
+    void testRemoveLeftoversKeepsAllWhenMaxFileNumIsZero();
+    void testRemoveLeftoversNeverTouchesCurrentFile();
+    void testRemoveLeftoversTooRecentIsInfo();
+    void testRemoveLeftoversOrderOfNumberedFiles_data();
+    void testRemoveLeftoversOrderOfNumberedFiles();
+    //a leftover dated in the future (the clock went back) is kept, reported with a warning, and takes no place to keep
+    void testRemoveLeftoversKeepsFutureDated_data();
+    void testRemoveLeftoversKeepsFutureDated();
+    //the leftovers kept at start join the rotation: the run never has more than maxFileNum files
+    void testLeftoversJoinRotation_data();
+    void testLeftoversJoinRotation();
 
     //Logger::flush() writes on the calling thread: concurrent writes must rotate once
     void testConcurrentWritesRotateOnce();
