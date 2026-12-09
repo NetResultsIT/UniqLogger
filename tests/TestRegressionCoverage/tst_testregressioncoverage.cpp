@@ -2602,6 +2602,7 @@ void TestRegressionCoverage::test_purgeWhileStreamingToSharedWriter()
     removeIfExists(fileName);
     WriterConfig wc;
     wc.writerFlushSecs = 3600;
+    wc.maxMessageNum = 0; // the churn adds more than 100000 lines before the flush: the default limit would drop the oldest
     int ok = UNQL::UnqlErrorNoError;
     UniqLogger *ul = UniqLogger::instance(uniqueName("UL_stream_purge"), 2);
     Logger *logger = ul->createFileLogger("StreamPurge", fileName, wc, ok);
