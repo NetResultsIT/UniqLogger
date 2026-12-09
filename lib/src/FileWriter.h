@@ -113,6 +113,9 @@ public:
     void setOutputFile(const QString& filename);
     void setLogfileMaxSize(int filesize);
     void setLogfileRotationRange(int maxfilenum);
+    /*! \brief Sets a new configuration (see LogWriter::setWriterConfig()); the assignment holds m_writeMutex, then the
+        writer's mutex. */
+    virtual void setWriterConfig(const WriterConfig &wconf) override;
     /*! \brief Flushes and closes the active log file (the next write reopens it unless the writer is dormant). */
     void stopLogging();
     /*! \brief Ends the dormant state: reopens the log file in append mode and restarts the periodic flush timer. */
@@ -121,6 +124,8 @@ public:
         the periodic flush timer and keeps the file closed until activateWriter(). */
     virtual void deactivateWriter() override;
     QString getBaseName() const { return m_logfileBaseName; }
+    /*! \brief Returns the naming policy of the rotated files. \note it reads the configuration without a lock: a caller
+        outside the library races with a concurrent setWriterConfig(). */
     UNQL::FileRotationNamingPolicyType getRotationPolicy() const { return m_Config.rotationPolicy; }
 };
 

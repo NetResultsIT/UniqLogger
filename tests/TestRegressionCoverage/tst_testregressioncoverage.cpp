@@ -9,6 +9,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
@@ -430,6 +431,11 @@ private Q_SLOTS:
     void test_consoleLinesWholeFromThreads();
     void test_purgeWhileStreamingToSharedWriter();
     void test_messageHandlerLogsToConsoleLogger();
+    void test_getVerbosityLevelWhileOtherThreadsStream();
+    void test_writerSettersWhileLoggingAndFlushing();
+    void test_setSleepingMilliSecsChangesRunningTimer();
+    void test_subSecondIntervalNeverSpins();
+    void test_instanceDefaultsChangedWhileCreatingLoggers();
 #ifdef ENABLE_UNQL_NETLOG
     void test_tlsWritersUseSslSockets();
     void test_syslogMessageFactoryFormatting();
@@ -466,6 +472,7 @@ private Q_SLOTS:
 #ifdef ENABLE_UNQL_DBLOG
     void test_dbWriterCreatesTableAndLogsEvents();
     void test_dbWriterDormantLifecycleAndPurge();
+    void test_dbWriterMaxSizeSetterWhileLogging();
 #endif
 };
 
@@ -3687,6 +3694,248 @@ void TestRegressionCoverage::test_tcpWriterReconnectsAfterServerClosed()
 }
 #endif
 
+void TestRegressionCoverage::test_getVerbosityLevelWhileOtherThreadsStream()
+{
+    // getVerbosityLevel() reads the per-thread stream buffers; the streaming threads insert and remove their entry
+    // in the same map, so the read needs the lock of the buffers.
+    const QString fileName = uniqueName("regression_verbosity_race") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    wc.maxMessageNum = 0;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_verbosity_race"), 1);
+    Logger *logger = ul->createFileLogger("VerbosityRace", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    logger->setVerbosityDefaultLevel(UNQL::LOG_WARNING);
+
+    std::atomic<bool> stop(false);
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([logger, &stop]() {
+            int i = 0;
+            while (!stop.load())
+                *logger << UNQL::LOG_INFO << "x" << i++ << UNQL::eom;
+        });
+    }
+    int wrong = 0;
+    QElapsedTimer clock;
+    clock.start();
+    for (int n = 0; n < 100000 && clock.elapsed() < 1500; ++n) {
+        if (logger->getVerbosityLevel() != static_cast<int>(UNQL::LOG_WARNING))
+            ++wrong;
+    }
+    stop = true;
+    for (std::thread &w : workers)
+        w.join();
+    QCOMPARE(wrong, 0);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_writerSettersWhileLoggingAndFlushing()
+{
+    // Setters of the writer configuration called from other threads while two threads log and a third flushes.
+    // None of them drops or reorders a message.
+    const QString fileName = uniqueName("regression_setters_race") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    wc.maxMessageNum = 0;
+    wc.maxFileSize = 1000;
+    wc.maxFileNum = 5;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_setters_race"), 1);
+    Logger *logger = ul->createFileLogger("SettersRace", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    LogWriter &writer = ul->getFileWriter(fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    FileWriter *fw = dynamic_cast<FileWriter*>(&writer);
+    QVERIFY(fw != nullptr);
+
+    std::atomic<bool> stop(false);
+    const int loggers = 2;
+    std::vector<int> logged(loggers, 0);
+    std::vector<std::thread> workers;
+    for (int t = 0; t < loggers; ++t) {
+        workers.emplace_back([logger, &stop, &logged, t]() {
+            int i = 0;
+            while (!stop.load()) {
+                *logger << QString("T%1").arg(t) << "msg" << i << "end" << UNQL::eom;
+                logged[t] = ++i;
+                if (i % 50 == 0)
+                    std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+        });
+    }
+    workers.emplace_back([logger, &stop]() {
+        while (!stop.load()) {
+            logger->flush();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    workers.emplace_back([&writer, fw, &stop]() {
+        bool odd = false;
+        while (!stop.load()) {
+            writer.setMaximumAllowedMessages(odd ? 10000000 : 0);
+            writer.setSleepingMilliSecs(odd ? 6000 : 5000);
+            fw->setLogfileMaxSize(odd ? 2000 : 1000);
+            fw->setLogfileRotationRange(odd ? 6 : 5);
+            odd = !odd;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    workers.emplace_back([&writer, wc, &stop]() {
+        bool odd = false;
+        while (!stop.load()) {
+            WriterConfig c = wc;
+            c.writerFlushSecs = odd ? 3601 : 3600;
+            writer.setWriterConfig(c);
+            odd = !odd;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    QTest::qWait(1000);
+    stop = true;
+    for (std::thread &w : workers)
+        w.join();
+    writer.setMaximumAllowedMessages(0);
+    logger->flush();
+
+    const QStringList messages = messagesOfModule(readFile(fileName), "SettersRace");
+    const QRegularExpression re("^\\[INFO\\] T(\\d+) msg (\\d+) end$");
+    std::vector<int> next(loggers, 0);
+    for (const QString &m : messages) {
+        const QRegularExpressionMatch match = re.match(m);
+        QVERIFY2(match.hasMatch(), qPrintable("unexpected line: " + m));
+        const int t = match.captured(1).toInt();
+        QCOMPARE(match.captured(2).toInt(), next[t]);
+        ++next[t];
+    }
+    for (int t = 0; t < loggers; ++t) {
+        QVERIFY(logged[t] > 0);
+        QCOMPARE(next[t], logged[t]);
+    }
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_setSleepingMilliSecsChangesRunningTimer()
+{
+    const QString fileName = uniqueName("regression_sleeping_running") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_sleeping_running"), 1);
+    Logger *logger = ul->createFileLogger("SleepingRunning", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    LogWriter &writer = ul->getFileWriter(fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    QTest::qWait(500); // the timer of the writer has started
+    writer.setSleepingMilliSecs(1000);
+    *logger << "message after the change" << UNQL::eom;
+    QTRY_VERIFY_WITH_TIMEOUT(readFile(fileName).contains("message after the change"), 5000);
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_subSecondIntervalNeverSpins()
+{
+    // A sub-second interval lasts until the writer is dormant; the restart then uses writerFlushSecs with a minimum
+    // of one second, never a 0 ms timer that writes an idle mark at every turn of the event loop.
+    const QString fileName = uniqueName("regression_subsecond") + ".log";
+    removeIfExists(fileName);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    wc.writeIdleMark = true;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_subsecond"), 1);
+    Logger *logger = ul->createFileLogger("SubSecond", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    LogWriter &writer = ul->getFileWriter(fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QTest::qWait(300);
+    writer.setSleepingMilliSecs(200);
+    delete logger; // the writer is dormant
+    QTest::qWait(200);
+
+    const QString marker = " -- MARK -- ";
+    const int before = readFile(fileName).count(marker);
+    // the configuration the writer has now (writerFlushSecs 0 after the 200 ms), so that the new logger does not replace it
+    const WriterConfig current = writer.getWriterConfig();
+    Logger *again = ul->createFileLogger("SubSecond", fileName, current, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    // the first tick (after 1 s) writes the messages of the reactivation, the second one (after 2 s) an idle mark:
+    // at least one mark shows that the timer runs again, at most three that it runs about once a second
+    QTest::qWait(2500);
+    const int written = readFile(fileName).count(marker) - before;
+    qInfo() << "idle marks written after the reactivation:" << written;
+    QVERIFY2(written >= 1 && written <= 3, qPrintable(QString("%1 idle marks in 2.5 s").arg(written)));
+
+    delete again;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_instanceDefaultsChangedWhileCreatingLoggers()
+{
+    const QString fileName = uniqueName("regression_defaults_race") + ".log";
+    removeIfExists(fileName);
+    const QString f1("yyyy-MM-dd hh:mm:ss");
+    const QString f2("hh:mm:ss.zzz");
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_defaults_race"), 1);
+    ul->setTimeStampFormat(f1);
+
+    std::atomic<bool> stop(false);
+    std::atomic<int> created(0), wrongFormat(0), failed(0);
+    std::thread setter([ul, &stop, &f1, &f2]() {
+        bool odd = false;
+        while (!stop.load()) {
+            ul->setTimeStampFormat(odd ? f2 : f1);
+            ul->setDefaultLogLevel(odd ? UNQL::LOG_WARNING : UNQL::LOG_INFO);
+            ul->setDefaultPrintTag(odd);
+            odd = !odd;
+        }
+    });
+    std::thread creator([ul, &stop, &f1, &f2, &fileName, &wc, &created, &wrongFormat, &failed]() {
+        while (!stop.load()) {
+            int result = UNQL::UnqlErrorNoError;
+            Logger *l = ul->createFileLogger("DefaultsRace", fileName, wc, result);
+            if (result != UNQL::UnqlErrorNoError || !l) {
+                ++failed;
+                continue;
+            }
+            const QString fmt = l->getTStampFmtString();
+            if (fmt != f1 && fmt != f2)
+                ++wrongFormat;
+            ++created;
+            delete l;
+        }
+    });
+    QTest::qWait(1000);
+    stop = true;
+    setter.join();
+    creator.join();
+    QCOMPARE(failed.load(), 0);
+    QCOMPARE(wrongFormat.load(), 0);
+    QVERIFY(created.load() > 0);
+    Q_UNUSED(ok);
+
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
 #ifdef ENABLE_UNQL_DBLOG
 void TestRegressionCoverage::test_dbWriterCreatesTableAndLogsEvents()
 {
@@ -3782,6 +4031,62 @@ void TestRegressionCoverage::test_dbWriterDormantLifecycleAndPurge()
     QTest::qWait(100);
     QVERIFY2(dwGuard.isNull(), "Dormant DbWriter was not purged by purgeUnusedWriters()");
 
+    removeIfExists(dbFile);
+    removeIfExists("NRDBH.log");
+}
+
+void TestRegressionCoverage::test_dbWriterMaxSizeSetterWhileLogging()
+{
+    const QString dbFile = uniqueName("regression_db_maxsize") + ".sqlite";
+    removeIfExists(dbFile);
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_db_maxsize"), 1);
+    Logger *logger = ul->createDbLogger("DbMaxSize", dbFile, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    LogWriter &lw = ul->getDbWriter(dbFile, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    QPointer<LogWriter> dwGuard(&lw);
+    DbWriter *dw = dynamic_cast<DbWriter*>(&lw);
+    QVERIFY(dw != nullptr);
+
+    std::atomic<bool> stop(false);
+    std::thread setter([dw, &stop]() {
+        int v = 1;
+        while (!stop.load())
+            dw->setLogfileMaxSize(v = (v == 1 ? 2 : 1));
+    });
+    std::thread flusher([logger, &stop]() {
+        int i = 0;
+        while (!stop.load()) {
+            *logger << "db message" << i++ << UNQL::eom;
+            if (i % 20 == 0)
+                logger->flush();
+        }
+    });
+    QTest::qWait(700);
+    stop = true;
+    setter.join();
+    flusher.join();
+    logger->flush();
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    QTRY_VERIFY2(dwGuard.isNull(), "DbWriter was not deleted by purgeUnusedWriters()");
+
+    const QString connName = uniqueName("verify_db_maxsize");
+    {
+        QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
+        db.setDatabaseName(dbFile);
+        QVERIFY2(db.open(), "Failed to open SQLite database directly");
+        QSqlQuery q(db);
+        QVERIFY(q.exec("SELECT COUNT(*) FROM ul_event WHERE module = 'DbMaxSize'"));
+        QVERIFY(q.next());
+        QVERIFY2(q.value(0).toInt() > 0, "no message in the database");
+        db.close();
+    }
+    QSqlDatabase::removeDatabase(connName);
     removeIfExists(dbFile);
     removeIfExists("NRDBH.log");
 }

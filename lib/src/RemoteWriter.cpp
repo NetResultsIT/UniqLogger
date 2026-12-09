@@ -114,8 +114,7 @@ RemoteWriter::finalFlush()
  */
 void RemoteWriter::flush()
 {
-    if (m_Config.compressMessages)
-        compressMessages();
+    compressMessages();
 
     if (this->thread() && this->thread()->isRunning() && QThread::currentThread() != this->thread()) {
         QMetaObject::invokeMethod(this, "writeToDevice", Qt::BlockingQueuedConnection);
@@ -354,7 +353,10 @@ RemoteWriter::run()
     connect (m_pSslSocket, qOverload<QAbstractSocket::SocketError>(&QAbstractSocket::error), this, &RemoteWriter::onSocketError);
 #endif
 
-    if (m_Config.netProtocol != UNQL::UDP) {
+    mutex.lock();
+    const UNQL::NetworkProtocolType netProtocol = m_Config.netProtocol;
+    mutex.unlock();
+    if (netProtocol != UNQL::UDP) {
         QMetaObject::invokeMethod(this, "connectToServer");
     } else {
         qDebug() << "NOT CONNECTING since we're using UDP";

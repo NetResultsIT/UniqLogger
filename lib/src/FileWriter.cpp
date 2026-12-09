@@ -148,17 +148,49 @@ FileWriter::~FileWriter()
 /*!
   \brief sets the maximum size (in Megabytes) allowed for a single log file
   \param filesize the max allowed file size
+  \note thread safe; it waits for a write or a rotation in progress on the file
   */
 void FileWriter::setLogfileMaxSize(int filesize)
-{ m_Config.maxFileSize = filesize; }
+{
+    QMutexLocker writeLock(&m_writeMutex);
+    QMutexLocker ml(&mutex);
+    m_Config.maxFileSize = filesize;
+}
  
 
 /*!
   \brief sets the number of files to be used in log rotation
   \param maxfilenum is the number of files the logger should use before doing a rotation
+  \note thread safe; it waits for a write or a rotation in progress on the file
  */
 void FileWriter::setLogfileRotationRange(int maxfilenum)
-{ m_Config.maxFileNum = maxfilenum; }
+{
+    QMutexLocker writeLock(&m_writeMutex);
+    QMutexLocker ml(&mutex);
+    m_Config.maxFileNum = maxfilenum;
+}
+
+
+/*!
+  \brief sets a new configuration, see LogWriter::setWriterConfig()
+  \note the assignment holds m_writeMutex, then the writer's mutex: the rotation code reads the configuration under
+        m_writeMutex only
+  */
+void FileWriter::setWriterConfig(const WriterConfig &wconf)
+{
+    if (thread() && thread()->isRunning() && QThread::currentThread() != thread()) {
+        QMetaObject::invokeMethod(this, [this, wconf]() {
+            QMutexLocker writeLock(&m_writeMutex);
+            QMutexLocker ml(&mutex);
+            m_Config = wconf;
+        }, Qt::BlockingQueuedConnection);
+    }
+    else {
+        QMutexLocker writeLock(&m_writeMutex);
+        QMutexLocker ml(&mutex);
+        m_Config = wconf;
+    }
+}
  
 
 /*!
@@ -893,8 +925,7 @@ void FileWriter::deactivateWriter()
 {
     {
         QMutexLocker writeLock(&m_writeMutex);
-        if (m_Config.compressMessages)
-            compressMessages();
+        compressMessages();
         for (int pass = 0; pass < 3; ++pass) {
             priv_writeLocked();
             //a rotation done by a write queues the "Closing/Opened logfile" messages: write them too
