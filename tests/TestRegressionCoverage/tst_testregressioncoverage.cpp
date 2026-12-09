@@ -26,6 +26,11 @@
 #include <thread>
 #include <vector>
 
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 #ifndef Q_OS_WIN
 #include <fcntl.h>
 #include <unistd.h>
@@ -402,6 +407,13 @@ private Q_SLOTS:
     void test_recreateFileLoggerBeforeDeleteLaterCompletes();
     void test_fileRotationStatePreservedAcrossTemporaryLoggers();
     void test_fileWriterWritesUtf8();
+    void test_fileWriterKeepsMessagesWhenFileSizeLimitHit();
+    void test_fileWriterReopensRemovedLogFile();
+    void test_fileWriterReopensRenamedLogFile_data();
+    void test_fileWriterReopensRenamedLogFile();
+    void test_fileWriterAfterTruncateInPlace();
+    void test_fileWriterMarksRestartWithSeparator_data();
+    void test_fileWriterMarksRestartWithSeparator();
     void test_setModuleNameKeepsNonAsciiName();
     void test_consoleWriterWritesLocal8Bit();
     void test_getWriterIsNotReservedUntilAttached();
@@ -1492,6 +1504,266 @@ void TestRegressionCoverage::test_fileWriterWritesUtf8()
     removeIfExists(fileName);
 }
 
+#ifdef Q_OS_UNIX
+// Restores the soft file size limit and the SIGXFSZ disposition, also when a check of the test fails
+struct FileSizeLimitGuard
+{
+    struct rlimit m_old;
+    void (*m_oldHandler)(int);
+    bool m_active;
+    FileSizeLimitGuard() : m_oldHandler(SIG_DFL), m_active(false) { m_old.rlim_cur = 0; m_old.rlim_max = 0; }
+    bool limit(rlim_t i_bytes)
+    {
+        if (!m_active) {
+            if (getrlimit(RLIMIT_FSIZE, &m_old) != 0)
+                return false;
+            m_oldHandler = std::signal(SIGXFSZ, SIG_IGN);
+            m_active = true;
+        }
+        struct rlimit rl = m_old;
+        rl.rlim_cur = i_bytes;
+        return setrlimit(RLIMIT_FSIZE, &rl) == 0;
+    }
+    void restore()
+    {
+        if (!m_active)
+            return;
+        setrlimit(RLIMIT_FSIZE, &m_old);
+        std::signal(SIGXFSZ, m_oldHandler);
+        m_active = false;
+    }
+    ~FileSizeLimitGuard() { restore(); }
+};
+#endif
+
+void TestRegressionCoverage::test_fileWriterKeepsMessagesWhenFileSizeLimitHit()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("needs setrlimit(RLIMIT_FSIZE)");
+#else
+    const QString fileName = uniqueName("regression_fsize") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_fsize"), 1);
+    Logger *logger = ul->createFileLogger("FsizeLogger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "first");
+    ul->flushAllWriters();
+    QVERIFY(readFile(fileName).contains("first"));
+
+    const QString longLine = QString(100, QChar('Z'));
+    {
+        FileSizeLimitGuard guard;
+        QVERIFY(guard.limit(QFileInfo(fileName).size() + 10));
+        logger->log(UNQL::LOG_INFO, "%s", qPrintable(longLine));
+        ul->flushAllWriters();
+        QVERIFY2(!readFile(fileName).contains(longLine), "the line is in the file although the limit was hit");
+        guard.restore();
+    }
+    ul->flushAllWriters();
+    const QString content = readFile(fileName);
+    QCOMPARE(content.count(longLine), 1);
+    QVERIFY(content.contains("first"));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+#endif
+}
+
+void TestRegressionCoverage::test_fileWriterReopensRemovedLogFile()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("a file open on Windows cannot be removed");
+#else
+    const QString fileName = uniqueName("regression_removed") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_removed"), 1);
+    Logger *logger = ul->createFileLogger("RemovedLogger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "before");
+    ul->flushAllWriters();
+    QVERIFY(QFile::remove(fileName));
+    logger->log(UNQL::LOG_INFO, "after");
+    ul->flushAllWriters();
+    QVERIFY2(QFile::exists(fileName), "the removed log file was not created again");
+    QVERIFY(readFile(fileName).contains("after"));
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+#endif
+}
+
+void TestRegressionCoverage::test_fileWriterReopensRenamedLogFile_data()
+{
+    QTest::addColumn<bool>("createNew");
+    QTest::newRow("renamed, no new file") << false;
+    QTest::newRow("renamed, new empty file (logrotate create)") << true;
+}
+
+void TestRegressionCoverage::test_fileWriterReopensRenamedLogFile()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("a file open on Windows cannot be renamed");
+#else
+    QFETCH(bool, createNew);
+    const QString fileName = uniqueName(createNew ? "regression_renamed_new" : "regression_renamed") + ".log";
+    const QString rotated = fileName + ".1";
+    removeIfExists(fileName);
+    removeIfExists(rotated);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName(createNew ? "UL_renamed_new" : "UL_renamed"), 1);
+    Logger *logger = ul->createFileLogger("RenamedLogger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "before");
+    ul->flushAllWriters();
+    QVERIFY(QFile::rename(fileName, rotated));
+    if (createNew) {
+        QFile f(fileName);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+    }
+    logger->log(UNQL::LOG_INFO, "after");
+    ul->flushAllWriters();
+    QVERIFY(QFile::exists(fileName));
+    QVERIFY2(readFile(fileName).contains("after"), "the line is not in the file at the name");
+    QVERIFY2(!readFile(rotated).contains("after"), "the line went to the renamed file");
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+    removeIfExists(rotated);
+#endif
+}
+
+void TestRegressionCoverage::test_fileWriterMarksRestartWithSeparator_data()
+{
+    QTest::addColumn<bool>("exists");
+    QTest::addColumn<QByteArray>("before"); // the content of the file before the writer opens it
+    QTest::newRow("last line ended") << true << QByteArray("earlier run line\n");
+    QTest::newRow("last line cut by a crash") << true << QByteArray("earlier run line cut");
+    QTest::newRow("empty file") << true << QByteArray();
+    QTest::newRow("new file") << false << QByteArray();
+}
+
+void TestRegressionCoverage::test_fileWriterMarksRestartWithSeparator()
+{
+    // A file writer that opens a log file holding text the first time writes a newline and a separator line before
+    // the messages of this run. A second logger on the same writer, or the writer woken up after its last logger was
+    // deleted, does not write it again; a new writer for the file (after purgeUnusedWriters()) does.
+    QFETCH(bool, exists);
+    QFETCH(QByteArray, before);
+#ifdef Q_OS_WIN
+    const QByteArray eol("\r\n");
+#else
+    const QByteArray eol("\n");
+#endif
+    const QByteArray separator = QByteArray(80, '=');
+    const QString fileName = uniqueName("regression_restart_separator") + ".log";
+    removeIfExists(fileName);
+    if (exists) {
+        QFile f(fileName);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(before);
+        f.close();
+    }
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_restart_separator"), 1);
+    Logger *first = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *first << "message of this run" << UNQL::eom;
+    Logger *second = ul->createFileLogger("Restart2", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *second << "message of a second logger" << UNQL::eom;
+    first->flush();
+    delete first;
+    delete second; // the writer is dormant
+    Logger *again = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *again << "message after the writer woke up" << UNQL::eom;
+    again->flush();
+
+    QFile f(fileName);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray content = f.readAll();
+    f.close();
+    QVERIFY(content.contains("message after the writer woke up"));
+    if (before.isEmpty()) {
+        QVERIFY2(!content.contains(separator), content.constData());
+    } else {
+        QVERIFY2(content.startsWith(before + eol + separator + eol), content.constData());
+        QCOMPARE(content.count(separator), 1);
+    }
+
+    // a new writer for the file: the file holds text now
+    delete again;
+    ul->purgeUnusedWriters();
+    Logger *next = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *next << "message of a new writer" << UNQL::eom;
+    next->flush();
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray after = f.readAll();
+    f.close();
+    QCOMPARE(after.count(separator), before.isEmpty() ? 1 : 2);
+    QVERIFY(after.indexOf(separator, content.size()) >= 0);
+    QVERIFY(after.indexOf("message of a new writer") > after.lastIndexOf(separator));
+
+    delete next;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
+void TestRegressionCoverage::test_fileWriterAfterTruncateInPlace()
+{
+    const QString fileName = uniqueName("regression_truncate") + ".log";
+    removeIfExists(fileName);
+
+    WriterConfig wc;
+    wc.writerFlushSecs = 60;
+
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_truncate"), 1);
+    Logger *logger = ul->createFileLogger("TruncateLogger", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+
+    logger->log(UNQL::LOG_INFO, "before");
+    ul->flushAllWriters();
+    QVERIFY(QFile::resize(fileName, 0));
+    logger->log(UNQL::LOG_INFO, "after");
+    ul->flushAllWriters();
+
+    const QByteArray raw = readRaw(fileName);
+    QVERIFY2(!raw.contains('\0'), "NUL bytes in the file");
+    QVERIFY(!raw.contains("before"));
+    const QList<QByteArray> lines = raw.split('\n');
+    QVERIFY(!lines.isEmpty());
+    QVERIFY2(lines.first().contains("after"), raw.constData());
+
+    delete logger;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
+}
+
 void TestRegressionCoverage::test_setModuleNameKeepsNonAsciiName()
 {
     const QString fileName = uniqueName("regression_utf8_rename") + ".log";
@@ -2330,6 +2602,7 @@ void TestRegressionCoverage::test_purgeWhileStreamingToSharedWriter()
     removeIfExists(fileName);
     WriterConfig wc;
     wc.writerFlushSecs = 3600;
+    wc.maxMessageNum = 0; // the churn adds more than 100000 lines before the flush: the default limit would drop the oldest
     int ok = UNQL::UnqlErrorNoError;
     UniqLogger *ul = UniqLogger::instance(uniqueName("UL_stream_purge"), 2);
     Logger *logger = ul->createFileLogger("StreamPurge", fileName, wc, ok);

@@ -68,3 +68,8 @@ listed.
 Data still read or written without its lock: the default formats read by `createLogger`, the writer list read by
 `~Logger`, the `bool` set by `pauseLogging`, and the `WriterConfig` fields written by `setSleepingMilliSecs` and
 `setMaximumAllowedMessages` from any thread.
+
+A writer holds its `mutex` while it writes (`FileWriter::priv_writeLocked`), and `appendMessage` takes the same mutex:
+every thread that logs to that writer waits while a write is in progress. A write that blocks (a `hard` NFS mount
+whose server is unreachable, a stalled disk) stops every thread that logs to it; see `README.md`, "Log files on NFS".
+Writing outside the lock (take the queue, write, put back what was not written) is a concurrency change.

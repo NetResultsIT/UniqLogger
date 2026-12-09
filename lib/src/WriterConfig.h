@@ -46,7 +46,7 @@ public:
     bool operator !=(const WriterConfig &rhs) const;
 
     //Common
-    int maxMessageNum;      /*!< Maximum number of still unwritten messages that the writer will hold before discarding, 0 means infinite */
+    int maxMessageNum;      /*!< Maximum number of still unwritten messages that the writer will hold before discarding the oldest ones, 0 means infinite. Default 100000 (about 100 MB of messages of 100 characters); before 1.4.0 the default was 0. The queue is emptied every writerFlushSecs, so even a writer that works drops messages above about maxMessageNum / writerFlushSecs messages per second (20000 with the defaults): set it higher, or 0, for a faster log */
     int writerFlushSecs;    /*!< The number of seconds between a write operation from the LogWriter */
     bool writeIdleMark;     /*!< Whether the LogWriter should add a MARK string to show it's alive in case nothing is being logged */
     bool compressMessages;  /*!< If true, compress all identical and consecutive messages on a single line */
