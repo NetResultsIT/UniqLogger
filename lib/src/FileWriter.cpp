@@ -541,8 +541,11 @@ struct LeftoverFile
  * then by the numbering index: with StrictRotation the lower index is the newer, with HigherNumbersNewer the higher),
  * the newest maxFileNum - 1 are kept (the current file is the remaining one) and each other leftover is removed when
  * it is older than one rotation period. A leftover that is too recent is kept and reported with the INFO level.
- * \note the current log file is never a candidate. The leftovers that are kept are not added to the list of the used
- * files of the rotation: the rotation of this run does not remove them, the next start does.
+ * A leftover whose date is in the future (the clock went back since it was written) is kept, reported with the WARNING
+ * level, and takes none of the maxFileNum - 1 places: its age is unknown. It is checked again at the next start.
+ * \note the current log file is never a candidate. The leftovers that are kept (except the ones dated in the future)
+ * become the oldest files of the rotation of this run (m_lastUsedFilenames, oldest first): each new file of the
+ * rotation removes the oldest ones down to maxFileNum files.
  */
 void FileWriter::removeLeftoversFromPreviousRun()
 {
@@ -585,6 +588,8 @@ void FileWriter::removeLeftoversFromPreviousRun()
     //qDebug() << "RE isvalid: " << re.isValid();
     QString remove_msg = "Removing leftover logfile %1 since %2 secs passed and timerotation policy is %3 meaning we should rotate every %4 seconds.";
     QString leave_msg = "leftover file %1 is deemed too recent to be removed";
+    QString future_msg = "leftover file %1 has a date in the future (now is %2): it is kept, the clock may have gone back";
+    const QDateTime now = getCurrentDateTime();
 
     QList<LeftoverFile> leftovers;
     for (const QString &f : filelist) {
@@ -600,6 +605,13 @@ void FileWriter::removeLeftoversFromPreviousRun()
         lf.date = QDateTime::fromString(datestring, DEF_UNQL_TIME_ROTATION_FMT);
         //the index has the form "-N": none (an empty capture) is 0
         lf.index = match.captured(2).mid(1).toInt();
+        if (lf.date.isValid() && lf.date > now) {
+            //its age is unknown: never removed, and not ranked with the others
+            const QString futuremsg = future_msg.arg(lf.name, now.toString(DEF_UNQL_TIME_ROTATION_FMT));
+            ULDBG << futuremsg;
+            m_logMessageList.append(LogMessage(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, futuremsg, LogMessage::getCurrentTstampString()));
+            continue;
+        }
         leftovers.append(lf);
     }
 
@@ -614,14 +626,16 @@ void FileWriter::removeLeftoversFromPreviousRun()
     //the rotation keeps maxFileNum files: the current one and the newest maxFileNum - 1 leftovers
     const int keepNum = m_Config.maxFileNum - 1;
     int position = 0;
+    QStringList kept; //newest first
     for (const LeftoverFile &lf : leftovers) {
         if (position++ < keepNum) {
             ULDBG << "leftover file " << lf.name << " is within the files to keep";
+            kept << m_LogfileInfo.path + "/" + lf.name;
             continue;
         }
         QString leftovermsg;
         UNQL::LogMessagePriorityType level = UNQL::LOG_WARNING;
-        int seconds_between_dtimes = qAbs(lf.date.secsTo(getCurrentDateTime()));
+        const qint64 seconds_between_dtimes = lf.date.secsTo(now); //not negative: the future ones are not in the list
         int should_rotate_every_n_secs = rotationSecondsForTimePolicy(m_Config.timeRotationPolicy);
         if (seconds_between_dtimes > should_rotate_every_n_secs) {
             QString filefullpath = m_LogfileInfo.path + "/" + lf.name;
@@ -635,11 +649,20 @@ void FileWriter::removeLeftoversFromPreviousRun()
         } else {
             leftovermsg = leave_msg.arg(lf.name);
             level = UNQL::LOG_INFO;
+            kept << m_LogfileInfo.path + "/" + lf.name;
         }
         ULDBG << leftovermsg;
         LogMessage lm(DEF_UNQL_LOG_STR, level, leftovermsg, LogMessage::getCurrentTstampString());
         m_logMessageList.append(lm);
     }
+
+    //the kept leftovers are the oldest files of this run's rotation: removeOldestFiles() removes them first, as new
+    //files are created (the current file is already in the list, as its newest entry)
+    for (const QString &f : kept) {
+        if (!m_lastUsedFilenames.contains(f))
+            m_lastUsedFilenames.prepend(f);
+    }
+    ULDBG << "last used filenames with the kept leftovers: " << m_lastUsedFilenames;
 }
 
 

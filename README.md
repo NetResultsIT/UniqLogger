@@ -23,10 +23,17 @@ File writers have the ability to use log-rotation (time and/or size based) and f
   reported in the log file.
 - At start, with time rotation, the files of an earlier run (also compressed ones) are checked against `maxFileNum`:
   the newest `maxFileNum - 1` are kept, so that with the new log file there are `maxFileNum` files, and each other one
-  is removed when it is older than the rotation period. With `maxFileNum = 0` none is removed. The files kept are not
-  part of the rotation of the new run: they are checked again at the next start. Before 1.4.0 every file older than
-  the rotation period was removed, whatever `maxFileNum` was (a restart with daily rotation left one or two days of
-  logs).
+  is removed when it is older than the rotation period. With `maxFileNum = 0` none is removed. The files kept are the
+  oldest files of the rotation of the new run: each new file of the rotation removes the oldest ones down to
+  `maxFileNum` files. Only after several starts within one rotation period can there be more files until the next
+  rotation (a file younger than the period is never removed at start). Before 1.4.0 every file older than the rotation
+  period was removed at start, whatever `maxFileNum` was (a restart with daily rotation left one or two days of logs),
+  and the files kept were never removed while the program ran.
+- A file of an earlier run whose date is in the future (the clock went back, as on a device without a battery backed
+  clock before it gets the time from the network) is never removed, neither at start nor by the rotation, does not
+  count among the `maxFileNum - 1` kept, and is reported with a `WARNING` line "leftover file ... has a date in the
+  future". Remove it by hand if the date is wrong; once the clock passes its date, the next start handles it like the
+  others. Before 1.4.0 such a file was removed as if it were old.
 
 Loggers have different levels of logging and you can be set so that a minimum level has to be achieved
 before the actual message gets dispatched to the writers.

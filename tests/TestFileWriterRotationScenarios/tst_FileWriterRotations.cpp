@@ -507,6 +507,128 @@ FileWriterRotations::testRemoveLeftoversNeverTouchesCurrentFile()
 
 
 void
+FileWriterRotations::testRemoveLeftoversKeepsFutureDated_data()
+{
+    QTest::addColumn<int>("maxFileNum");
+    QTest::newRow("maxFileNum 1") << 1;
+    QTest::newRow("maxFileNum 3") << 3;
+}
+
+
+void
+FileWriterRotations::testRemoveLeftoversKeepsFutureDated()
+{
+    //the clock went back (a device without a battery backed clock, a corrected clock): a leftover dated tomorrow is
+    //kept and reported with a warning; it takes none of the maxFileNum - 1 places of the newest leftovers
+    QFETCH(int, maxFileNum);
+    m_logMessageList.clear(); //the writer of the test is shared: drop the messages of the previous tests
+    m_Config.maxFileNum = maxFileNum;
+    m_Config.maxFileSize = 0;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+
+    QDateTime now = QDateTime::fromString("2021-03-19T10:30:00", Qt::ISODate);
+    QVERIFY(now.isValid());
+    QDateTime base = adjustDateTimeForFileSuffix(now);
+
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    const QString future = "log" + base.addDays(1).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    createFile(path + future);
+    QStringList past; //newest first: 2, 3 and 4 hours old
+    for (int hours = 2; hours <= 4; ++hours) {
+        past << "log" + base.addSecs(-hours * 3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+        createFile(path + past.last());
+    }
+    m_filenames << future << past;
+
+    setTestingCurrentDateTime(now);
+    setOutputFile(path + "log.txt");
+    m_filenames << QFileInfo(getCurrentLogFilename()).fileName();
+    stopLogging();
+
+    QVERIFY2(QFile::exists(path + future), "the leftover dated in the future was removed");
+    const int keepNum = maxFileNum - 1;
+    for (int i = 0; i < past.size(); ++i) {
+        if (i < keepNum)
+            QVERIFY2(QFile::exists(path + past[i]), qPrintable("a leftover of the newest maxFileNum - 1 was removed: " + past[i]));
+        else
+            QVERIFY2(!QFile::exists(path + past[i]), qPrintable("an old leftover was not removed: " + past[i]));
+    }
+    int warnings = 0;
+    for (const LogMessage &lm : m_logMessageList) {
+        if (lm.message().contains(future)) {
+            QVERIFY2(lm.message().contains("in the future"), qPrintable("unexpected line: " + lm.message()));
+            QCOMPARE(static_cast<int>(lm.level()), static_cast<int>(UNQL::LOG_WARNING));
+            ++warnings;
+        }
+    }
+    QCOMPARE(warnings, 1);
+}
+
+void
+FileWriterRotations::testLeftoversJoinRotation_data()
+{
+    QTest::addColumn<int>("compressionAlg");
+    QTest::newRow("plain") << 0;
+    QTest::newRow("gzip") << 1;
+}
+
+
+//the files of this base name in i_path, without the ones of i_skip
+static QStringList filesOfBaseName(const QString &i_path, const QString &i_skip)
+{
+    QStringList files = QDir(i_path).entryList(QStringList() << "log-*", QDir::Files, QDir::Name);
+    files.removeAll(i_skip);
+    return files;
+}
+
+
+void
+FileWriterRotations::testLeftoversJoinRotation()
+{
+    //the leftovers kept at start are the oldest files of the rotation of the new run: each new file removes the oldest
+    //one, so there are never more than maxFileNum files. A leftover dated in the future stays out of it.
+    QFETCH(int, compressionAlg);
+    m_logMessageList.clear(); //the writer of the test is shared: drop the messages of the previous tests
+    m_Config.maxFileNum = 3;
+    m_Config.maxFileSize = 0;
+    m_Config.rotationPolicy = UNQL::HigherNumbersNewer;
+    m_Config.timeRotationPolicy = UNQL::HourlyRotation;
+    m_Config.compressionAlgo = compressionAlg;
+
+    QDateTime now = adjustDateTimeForFileSuffix(QDateTime::fromString("2021-03-19T10:00:00", Qt::ISODate));
+    QVERIFY(now.isValid());
+    QString path = QDir::currentPath() + QDir::separator() + m_currentSubFolder + "/";
+    const QString future = "log" + now.addDays(1).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+    createFile(path + future);
+    QStringList past; //newest first: 2, 3 and 4 hours old
+    for (int hours = 2; hours <= 4; ++hours) {
+        past << "log" + now.addSecs(-hours * 3600).toString(DEF_UNQL_TIME_ROTATION_SUFFIX) + ".txt";
+        createFile(path + past.last());
+    }
+
+    overrideLastWrittenDateTime(now);
+    setTestingCurrentDateTime(now);
+    setOutputFile(path + "log.txt");
+    //start: the 2 newest leftovers and the new file
+    QVERIFY2(!QFile::exists(path + past[2]), "the oldest leftover was not removed at start");
+    QCOMPARE(filesOfBaseName(path, future).size(), 3);
+
+    //each rotation adds a file and removes the oldest one, a leftover first
+    for (int hour = 1; hour <= 3; ++hour) {
+        setTestingCurrentDateTime(now.addSecs(hour * 3600));
+        rotateFileForTimePolicy();
+        const QStringList files = filesOfBaseName(path, future);
+        QVERIFY2(files.size() == 3, qPrintable(QString("after rotation %1: %2").arg(hour).arg(files.join(", "))));
+    }
+    QVERIFY2(!QFile::exists(path + past[0]) && !QFile::exists(path + past[1]), "a leftover outlived the rotation");
+    QVERIFY2(QFile::exists(path + future), "the leftover dated in the future was removed");
+
+    stopLogging();
+    m_filenames << future << filesOfBaseName(path, future);
+    m_Config.compressionAlgo = 0;
+}
+
+void
 FileWriterRotations::testRemoveLeftoversTooRecentIsInfo()
 {
     //a leftover that is too recent to be removed is reported with the INFO level, it is not a warning
