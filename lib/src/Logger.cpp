@@ -82,6 +82,11 @@ Logger::Logger()
     m_printThreadID = false;
 }
 
+/*!
+  \brief the destructor
+  \note a Logger must not be used by another thread while it is being deleted: the destructor reads the list of its
+        writers without holding the lock that protects it
+  */
 Logger::~Logger()
 {
     ULDBG << Q_FUNC_INFO << "Deleting logger " << m_moduleName;
@@ -100,8 +105,12 @@ Logger::~Logger()
 int
 Logger::getVerbosityLevel() const
 {
-    if (m_bufferedStreamMessages.contains(QThread::currentThread())) {
-        return static_cast<int>(m_bufferedStreamMessages[QThread::currentThread()].priority());
+    {
+        // the streaming threads insert and remove their buffers in this map
+        QMutexLocker lockOfParts(&muxMessages);
+        const QMap<QThread*, BufferOfStrings>::const_iterator it = m_bufferedStreamMessages.constFind(QThread::currentThread());
+        if (it != m_bufferedStreamMessages.constEnd())
+            return static_cast<int>(it.value().priority());
     }
     return m_logVerbosityDefaultLevel;
 }

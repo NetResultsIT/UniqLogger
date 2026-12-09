@@ -22,12 +22,16 @@ class LogWriter: public QObject
 
     QString m_lastMessage;
 
+    friend class UniqLogger;
+    /*! \brief Returns a copy of the configuration taken while holding the writer's mutex. */
+    WriterConfig lockedConfigCopy() const;
+
 protected:
     QTimer *m_pLogTimer;
     QList<LogMessage> m_logMessageList;
     WriterConfig m_Config;
     bool m_logIsPaused;
-    QMutex mutex;
+    mutable QMutex mutex;
 
     void compressMessages();
 

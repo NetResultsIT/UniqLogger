@@ -143,7 +143,10 @@ UniqLogger::instance(const QString &ulname, int nthreads)
  */
 void
 UniqLogger::setDefaultLogLevel(UNQL::LogMessagePriorityType loglevel)
-{ m_defaultLogLevel = loglevel; }
+{
+    QMutexLocker ml(&UniqLogger::gmuxUniqLoggerInstance);
+    m_defaultLogLevel = loglevel;
+}
 
 
 QString
@@ -153,12 +156,18 @@ UniqLogger::writerThreadNamePrefix() const
 
 void
 UniqLogger::setDefaultPrintTag(bool enable)
-{ m_defaultPrintTag = enable; }
+{
+    QMutexLocker ml(&UniqLogger::gmuxUniqLoggerInstance);
+    m_defaultPrintTag = enable;
+}
 
 
 bool
 UniqLogger::defaultTagPrintingEnabled() const
-{ return m_defaultPrintTag; }
+{
+    QMutexLocker ml(&UniqLogger::gmuxUniqLoggerInstance);
+    return m_defaultPrintTag;
+}
 
 
 QString
@@ -264,7 +273,9 @@ UniqLogger::writerFinished(const QList<LogWriter*> aList)
 bool
 UniqLogger::checkMatchingConfigForWriter(LogWriter &w, const WriterConfig &wc)
 {
-    const WriterConfig &wc2 = w.getWriterConfig();
+    // a copy taken under the writer's mutex (the caller holds muxDeviceCounter): a setter on another thread can write the
+    // configuration at the same time
+    const WriterConfig wc2 = w.lockedConfigCopy();
     if (wc2 != wc) {
         return false;
     }
@@ -282,24 +293,39 @@ UniqLogger::checkMatchingConfigForWriter(LogWriter &w, const WriterConfig &wc)
 Logger*
 UniqLogger::createLogger(const QString &logname)
 {
+    // the defaults are changed by other threads (setTimeStampFormat() and the other setters): take a copy
+    QString defaultTimeStampFormat;
+    QChar defaultSpaceChar, defaultStartEncasingChar, defaultEndEncasingChar;
+    bool defaultPrintTag;
+    UNQL::LogMessagePriorityType defaultLogLevel;
+    {
+        QMutexLocker ml(&UniqLogger::gmuxUniqLoggerInstance);
+        defaultTimeStampFormat = m_defaultTimeStampFormat;
+        defaultSpaceChar = m_defaultSpaceChar;
+        defaultStartEncasingChar = m_defaultStartEncasingChar;
+        defaultEndEncasingChar = m_defaultEndEncasingChar;
+        defaultPrintTag = m_defaultPrintTag;
+        defaultLogLevel = m_defaultLogLevel;
+    }
+
     Logger *l = new Logger();                   //we need the friendship here
     if (l) {
         l->muxMonitorVar = &muxMonitorVarMap;   //we need the friendship here
         l->m_varMonitorMap = &m_VarMonitorMap;  //we need the friendship here
 
-        if (m_defaultTimeStampFormat != DEF_UNQL_TSTAMP_FMT)
-            l->setTimeStampFormat(m_defaultTimeStampFormat);
-        if (m_defaultSpaceChar != ' ')
-            l->setSpacingString(m_defaultSpaceChar);
-        if (m_defaultStartEncasingChar != '[')
-            l->setEncasingChars(m_defaultStartEncasingChar, m_defaultEndEncasingChar);
+        if (defaultTimeStampFormat != DEF_UNQL_TSTAMP_FMT)
+            l->setTimeStampFormat(defaultTimeStampFormat);
+        if (defaultSpaceChar != ' ')
+            l->setSpacingString(defaultSpaceChar);
+        if (defaultStartEncasingChar != '[')
+            l->setEncasingChars(defaultStartEncasingChar, defaultEndEncasingChar);
 
         //after having set the various strings we set the module name
         l->setModuleName(logname);
         l->setInstanceTag(m_instanceName);
-        l->printTag(m_defaultPrintTag);
+        l->printTag(defaultPrintTag);
 
-        l->setVerbosityDefaultLevel(m_defaultLogLevel);
+        l->setVerbosityDefaultLevel(defaultLogLevel);
 
         bool b = connect(l, SIGNAL(writersToDelete(const QList<LogWriter*>)), this, SLOT(writerFinished(const QList<LogWriter*>)), Qt::DirectConnection);
         Q_ASSERT(b);
@@ -365,7 +391,7 @@ UniqLogger::createFileLogger(const QString & i_logname, const QString &i_filenam
     LogWriter *fw = priv_getFileWriter(i_filename, i_wconf, ok, true);
     if (ok != UNQL::UnqlErrorNoError) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = fw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
+        WriterConfig wc2 = fw->lockedConfigCopy(); //a copy taken under the writer's mutex: another thread may change the configuration
         QString msg = QString("Logger %3 failed to open file %4 (errcode %5) with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname).arg(i_filename).arg(ok);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
         fw->appendMessage(lm);
@@ -396,7 +422,7 @@ UniqLogger::createNetworkLogger(const QString & i_logname, const QString &i_ha, 
     LogWriter *rw = priv_getNetworkWriter(i_ha, i_port, i_wconf, ok, true);
     if (ok != UNQL::UnqlErrorNoError) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = rw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
+        WriterConfig wc2 = rw->lockedConfigCopy(); //a copy taken under the writer's mutex: another thread may change the configuration
         QString msg = QString("Logger %3 tried to open this writer with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
         rw->appendMessage(lm);
@@ -438,7 +464,7 @@ UniqLogger::createRSyslogLogger(const QString & i_logname, const QString &i_id, 
     LogWriter *rw = priv_getRSyslogWriter(i_id, i_facility, i_ha, i_port, i_wconf, ok, true);
     if (ok == UNQL::UnqlErrorWriterConfigIncompatible) {
         //FIXME - handle all the possible other errors
-        WriterConfig wc2 = rw->getWriterConfig(); //safe: the logger holds a reference, nobody can change the configuration
+        WriterConfig wc2 = rw->lockedConfigCopy(); //a copy taken under the writer's mutex: another thread may change the configuration
         QString msg = QString("Logger %3 tried to open this writer with this configuration:\n%1\nbut it had been previously opened with this one:\n%2").arg(i_wconf.toString()).arg(wc2.toString()).arg(i_logname);
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_WARNING, msg, LogMessage::getCurrentTstampString());
         rw->appendMessage(lm);

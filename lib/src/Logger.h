@@ -66,7 +66,8 @@ class ULOG_LIB_API Logger: public QObject
     mutable QList<LogWriter*> m_logDeviceList;
     QMap<QString, bool>* m_varMonitorMap;
     QMutex *muxMonitorVar;
-    QMutex muxMessages, muxDevices;
+    mutable QMutex muxMessages;
+    QMutex muxDevices;
 
     void dispatchMessage(const LogMessage &);
     void dispatchBufferedMessages();

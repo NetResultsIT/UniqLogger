@@ -44,8 +44,25 @@ LogWriter::~LogWriter()
 
 
 /*!
+ * \internal
+ * \brief LogWriter::lockedConfigCopy
+ * \return a copy of the writer configuration, taken while holding the writer's mutex
+ */
+WriterConfig
+LogWriter::lockedConfigCopy() const
+{
+    QMutexLocker ml(&mutex);
+    return m_Config;
+}
+
+
+/*!
  * \brief LogWriter::getWriterConfig
  * \return a const reference to the actual writer configuration
+ * \note the reference is read without a lock: a caller outside the library that reads it while another thread calls a
+ *       setter of the writer (setWriterConfig(), setSleepingMilliSecs(), setMaximumAllowedMessages(), the setters of the
+ *       file writer) races with it. Read it from the thread that also changes the configuration, or copy it while no
+ *       other thread changes it.
  */
 const WriterConfig&
 LogWriter::getWriterConfig() const
@@ -68,8 +85,7 @@ LogWriter::isLoggingPaused() const
 void
 LogWriter::flush()
 {
-    if (m_Config.compressMessages)
-        compressMessages();
+    compressMessages();
     this->writeToDevice();
 }
 
@@ -89,7 +105,10 @@ LogWriter::priv_writeToDevice()
         return;
     }
 
-    if (m_Config.writeIdleMark) {
+    mutex.lock();
+    const bool writeIdleMark = m_Config.writeIdleMark;
+    mutex.unlock();
+    if (writeIdleMark) {
         LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, " -- MARK -- ", LogMessage::getCurrentTstampString());
         mutex.lock();
         if ( m_logMessageList.empty() )
@@ -97,8 +116,7 @@ LogWriter::priv_writeToDevice()
         mutex.unlock();
     }
 
-    if (m_Config.compressMessages)
-        compressMessages();
+    compressMessages();
 
     writeToDevice();
 }
@@ -108,7 +126,12 @@ void
 LogWriter::priv_startLogTimer()
 {
     ULDBG << Q_FUNC_INFO << "executed in thread" << QThread::currentThread();
-    m_pLogTimer->start(m_Config.writerFlushSecs * 1000);
+    mutex.lock();
+    const int secs = m_Config.writerFlushSecs;
+    mutex.unlock();
+    // at least one second: writerFlushSecs is 0 after setSleepingMilliSecs() with less than a second, and a 0 ms timer
+    // would write at every turn of the event loop
+    m_pLogTimer->start(qMax(1, secs) * 1000);
 }
 
 
@@ -148,7 +171,8 @@ LogWriter::deactivateWriter()
  * \param wconf the configuration params we're going to set
  * \note the configuration is applied on the writer's thread and the call waits until it is applied, so it can wait for a
  *       write or a rotation running at that moment on that thread. Called on the writer's own thread, or when that thread
- *       is not running, it assigns directly.
+ *       is not running, it assigns directly. The assignment holds the writer's mutex. The interval of a running timer is
+ *       not changed when writerFlushSecs changes: it applies when the timer is started again.
  */
 void
 LogWriter::setWriterConfig(const WriterConfig &wconf)
@@ -156,9 +180,13 @@ LogWriter::setWriterConfig(const WriterConfig &wconf)
     // The writer thread reads m_Config (timer tick, slots of the network writers): assign it there. Same hazard as
     // RemoteWriter::flush(): if the thread is running but its event loop has already exited, the call would block.
     if (thread() && thread()->isRunning() && QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(this, [this, wconf]() { m_Config = wconf; }, Qt::BlockingQueuedConnection);
+        QMetaObject::invokeMethod(this, [this, wconf]() {
+            QMutexLocker ml(&mutex);
+            m_Config = wconf;
+        }, Qt::BlockingQueuedConnection);
     }
     else {
+        QMutexLocker ml(&mutex);
         m_Config = wconf;
     }
 }
@@ -181,9 +209,15 @@ LogWriter::run()
  
 
 
+/*!
+  \brief sets the maximum number of messages that the writer holds before it discards the oldest ones, 0 means infinite
+  \param i_maxmsg the maximum number of unwritten messages
+  \note thread safe: it can be called from any thread and does not wait for the writer thread
+  */
 void
 LogWriter::setMaximumAllowedMessages(int i_maxmsg)
 {
+    QMutexLocker ml(&mutex);
     m_Config.maxMessageNum = i_maxmsg;
 }
 
@@ -191,13 +225,30 @@ LogWriter::setMaximumAllowedMessages(int i_maxmsg)
 
 /*!
   \brief sets the milliseconds that will occur between each write on the device
-  \param msec the milliseconds of the timeout
+  \param msec the milliseconds of the timeout; a value of 0 or less is ignored
+  \note thread safe: it can be called from any thread and does not wait for the writer thread, which changes the
+        interval of the timer (a running timer restarts with the new interval). A sub-second interval lasts until the
+        writer becomes dormant: when it is activated again the timer restarts from the configured writerFlushSecs
+        (msec / 1000 seconds), with a minimum of 1 second.
   */
 void
 LogWriter::setSleepingMilliSecs(int msec)
 {
-    m_Config.writerFlushSecs = msec / 1000;
-    m_pLogTimer->setInterval(msec);
+    if (msec <= 0) {
+        ULDBG << "setSleepingMilliSecs: ignoring the interval" << msec;
+        return;
+    }
+    {
+        QMutexLocker ml(&mutex);
+        m_Config.writerFlushSecs = msec / 1000;
+    }
+    // the timer belongs to the writer thread
+    if (QThread::currentThread() == thread()) {
+        m_pLogTimer->setInterval(msec);
+    }
+    else {
+        QMetaObject::invokeMethod(this, [this, msec]() { m_pLogTimer->setInterval(msec); }, Qt::QueuedConnection);
+    }
 } 
  
 
@@ -241,6 +292,10 @@ void
 LogWriter::compressMessages()
 {
     mutex.lock();
+    if (!m_Config.compressMessages) {
+        mutex.unlock();
+        return;
+    }
     int nummsg = m_logMessageList.count();
     int i = 0;
     int j = 1;
