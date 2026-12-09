@@ -57,6 +57,11 @@ private:
         messages. Reported with one line after the next complete write. Guarded by m_writeMutex. */
     bool m_queueReachedLimit;
 
+    /*! True after this writer opened a log file the first time. The first open of a file that already holds text (an
+        earlier run, maybe ended by a crash) writes a newline and a separator line before the messages of this run.
+        Guarded by m_writeMutex. */
+    bool m_hasOpenedFile;
+
 protected:
     //Testing functions
     QQueue<QString> m_lastUsedFilenames;

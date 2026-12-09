@@ -217,6 +217,21 @@ class Flog2DbTest(unittest.TestCase):
         self.assertEqual(self.events(), [("2026-12-01 10:00:00", "core", 1000, "hello")])
         self.assertIn("lines 1-2: skipped", r.stderr)
 
+    def test_14b_run_separator(self):
+        sep = "=" * 80
+        self.write_log("[2026-12-01 10:00:00] [core] [INFO] before restart\n\n" + sep + "\n"
+                       "[2026-12-01 10:05:00] [core] [INFO] after restart\n"
+                       "[2026-12-01 10:06:00] [core] [INFO] cut by a crash\n" + sep + "\n"
+                       "[2026-12-01 10:07:00] [core] [INFO] last\n\n" + sep + "\n")
+        r = self.run_script()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.events(), [
+            ("2026-12-01 10:00:00", "core", 1000, "before restart"),
+            ("2026-12-01 10:05:00", "core", 1000, "after restart"),
+            ("2026-12-01 10:06:00", "core", 1000, "cut by a crash"),
+            ("2026-12-01 10:07:00", "core", 1000, "last")])
+        self.assertNotIn("skipped", r.stderr)
+
     def test_15_usage_and_missing_file(self):
         r = self.run_script(log=False, db=False)
         self.assertEqual(r.returncode, 1)

@@ -23,6 +23,11 @@ File writers have the ability to use log-rotation (time and/or size based) and f
   reported in the log file.
 - At start, files of an earlier run with time rotation (also compressed ones) are removed when they are older than the
   rotation period.
+- When a file writer opens a log file that already holds text for the first time (the program was started again, maybe
+  after a crash, and writes to the same file), it first writes a newline and a line of 80 `=` characters, then the
+  messages of this run. The newline ends a last line cut by a crash. A second logger on the same writer, or the writer
+  woken up from its dormant state, does not write it again; a new writer for the file (after `purgeUnusedWriters()`)
+  does. `scripts/flog2dblog.py` skips the separator. Since 1.4.0.
 
 Loggers have different levels of logging and you can be set so that a minimum level has to be achieved
 before the actual message gets dispatched to the writers.

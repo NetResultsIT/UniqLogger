@@ -406,6 +406,8 @@ private Q_SLOTS:
     void test_fileWriterReopensRenamedLogFile_data();
     void test_fileWriterReopensRenamedLogFile();
     void test_fileWriterAfterTruncateInPlace();
+    void test_fileWriterMarksRestartWithSeparator_data();
+    void test_fileWriterMarksRestartWithSeparator();
     void test_setModuleNameKeepsNonAsciiName();
     void test_consoleWriterWritesLocal8Bit();
     void test_getWriterIsNotReservedUntilAttached();
@@ -1632,6 +1634,86 @@ void TestRegressionCoverage::test_fileWriterReopensRenamedLogFile()
     removeIfExists(fileName);
     removeIfExists(rotated);
 #endif
+}
+
+void TestRegressionCoverage::test_fileWriterMarksRestartWithSeparator_data()
+{
+    QTest::addColumn<bool>("exists");
+    QTest::addColumn<QByteArray>("before"); // the content of the file before the writer opens it
+    QTest::newRow("last line ended") << true << QByteArray("earlier run line\n");
+    QTest::newRow("last line cut by a crash") << true << QByteArray("earlier run line cut");
+    QTest::newRow("empty file") << true << QByteArray();
+    QTest::newRow("new file") << false << QByteArray();
+}
+
+void TestRegressionCoverage::test_fileWriterMarksRestartWithSeparator()
+{
+    // A file writer that opens a log file holding text the first time writes a newline and a separator line before
+    // the messages of this run. A second logger on the same writer, or the writer woken up after its last logger was
+    // deleted, does not write it again; a new writer for the file (after purgeUnusedWriters()) does.
+    QFETCH(bool, exists);
+    QFETCH(QByteArray, before);
+#ifdef Q_OS_WIN
+    const QByteArray eol("\r\n");
+#else
+    const QByteArray eol("\n");
+#endif
+    const QByteArray separator = QByteArray(80, '=');
+    const QString fileName = uniqueName("regression_restart_separator") + ".log";
+    removeIfExists(fileName);
+    if (exists) {
+        QFile f(fileName);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(before);
+        f.close();
+    }
+    WriterConfig wc;
+    wc.writerFlushSecs = 3600;
+    int ok = UNQL::UnqlErrorNoError;
+    UniqLogger *ul = UniqLogger::instance(uniqueName("UL_restart_separator"), 1);
+    Logger *first = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *first << "message of this run" << UNQL::eom;
+    Logger *second = ul->createFileLogger("Restart2", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *second << "message of a second logger" << UNQL::eom;
+    first->flush();
+    delete first;
+    delete second; // the writer is dormant
+    Logger *again = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *again << "message after the writer woke up" << UNQL::eom;
+    again->flush();
+
+    QFile f(fileName);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray content = f.readAll();
+    f.close();
+    QVERIFY(content.contains("message after the writer woke up"));
+    if (before.isEmpty()) {
+        QVERIFY2(!content.contains(separator), content.constData());
+    } else {
+        QVERIFY2(content.startsWith(before + eol + separator + eol), content.constData());
+        QCOMPARE(content.count(separator), 1);
+    }
+
+    // a new writer for the file: the file holds text now
+    delete again;
+    ul->purgeUnusedWriters();
+    Logger *next = ul->createFileLogger("Restart", fileName, wc, ok);
+    QCOMPARE(ok, UNQL::UnqlErrorNoError);
+    *next << "message of a new writer" << UNQL::eom;
+    next->flush();
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QByteArray after = f.readAll();
+    f.close();
+    QCOMPARE(after.count(separator), before.isEmpty() ? 1 : 2);
+    QVERIFY(after.indexOf(separator, content.size()) >= 0);
+    QVERIFY(after.indexOf("message of a new writer") > after.lastIndexOf(separator));
+
+    delete next;
+    ul->purgeUnusedWriters();
+    removeIfExists(fileName);
 }
 
 void TestRegressionCoverage::test_fileWriterAfterTruncateInPlace()

@@ -10,6 +10,8 @@ Limits: a line of a message that itself starts with '[a] [b] [c] ' followed by a
 taken as a new message. A time stamp, module name or instance tag that contains ']' is not recognised,
 nor are custom encasing or spacing characters set with the library's formatting API. A message whose
 level is written as UNKNOWN (a level without a name) cannot be stored: it is skipped and reported.
+The separator line the file writer writes when it opens a log file that already holds text (since
+1.4.0: a line of 80 '=') is not stored, nor the empty line before it.
 """
 import argparse
 import os
@@ -32,6 +34,10 @@ _FIELDS = r"\[([^\]]*)\] "
 _TAIL = r"\[([^\]]*)\](?: (.*))?$"
 RE_PLAIN = re.compile(r"^" + _FIELDS + _FIELDS + _TAIL)
 RE_TAGGED = re.compile(r"^" + _FIELDS + _FIELDS + _FIELDS + _TAIL)
+
+# Written by the file writer where a new run starts in a file that already holds text: lib/src/FileWriter.cpp,
+# FileWriter::changeOutputFile(). It follows a newline, so an empty line can precede it.
+RUN_SEPARATOR = "=" * 80
 
 DDL = (
     "CREATE TABLE IF NOT EXISTS ul_level ("
@@ -110,6 +116,12 @@ def parse(lines):
     current = None  # [first line number, ts, module, level name, [text lines]]
     before = 0      # lines before the first message
     for number, line in lines:
+        if line == RUN_SEPARATOR:
+            if current and len(current[4]) > 1 and current[4][-1] == "":
+                current[4].pop()  # the empty line written before the separator
+            elif not current and before:
+                before -= 1
+            continue
         header = match_header(line)
         if header:
             if current:

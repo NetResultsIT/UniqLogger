@@ -96,12 +96,28 @@ bool FileWriter::logFileWasReplaced() const
 }
 
 
+namespace {
+
+//the end of a line in the log file
+QString logLineTerminator()
+{
+#ifdef WIN32
+    return QStringLiteral("\r\n");
+#else
+    return QStringLiteral("\n");
+#endif
+}
+
+}
+
+
 FileWriter::FileWriter(const WriterConfig &wc)
     : LogWriter(wc)
     , m_rotationCurFileNumber(0)
     , m_isDormant(false)
     , m_writeFailing(false)
     , m_queueReachedLimit(false)
+    , m_hasOpenedFile(false)
 {
     m_logfileBaseName = "uniqlogfile.txt";
     m_lastWrittenDateTime = QDateTime::currentDateTime();
@@ -409,10 +425,21 @@ FileWriter::changeOutputFile(const QString &i_filename)
         m_LogFile.close();
         //TODO - the fallback case is not very clear, we try to log on the default file...
     }
-    else if (!m_writeFailing)
+    else
     {
-        LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Opened logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
-        m_logMessageList.append(lm);
+        //the first file of this writer already holds text (an earlier run, maybe ended by a crash): a newline (it ends a
+        //last line cut by a crash) and a separator line mark where the messages of this run start
+        if (!m_hasOpenedFile && m_LogFile.size() > 0) {
+            const QByteArray separator = (logLineTerminator() + QString(80, QChar('=')) + logLineTerminator()).toUtf8();
+            if (writeBytesToLogFile(separator) != separator.size()) {
+                ULDBG << "could not write the separator into " << i_filename;
+            }
+        }
+        if (!m_writeFailing) {
+            LogMessage lm(DEF_UNQL_LOG_STR, UNQL::LOG_INFO, "Opened logfile " + i_filename + " for writing", LogMessage::getCurrentTstampString());
+            m_logMessageList.append(lm);
+        }
+        m_hasOpenedFile = true;
     }
 
 
@@ -520,12 +547,7 @@ FileWriter::priv_writeLocked()
 
     if (m_LogFile.isOpen()) //it could not be opened (see changeOutputFile()): the messages stay queued
     {
-        const QString terminator =
-#ifdef WIN32
-            "\r\n";
-#else
-            "\n";
-#endif
+        const QString terminator = logLineTerminator();
         //one batch with every queued message, and where each message ends in it: one write keeps the batch contiguous
         //when two writers share the file
         QByteArray batch;
