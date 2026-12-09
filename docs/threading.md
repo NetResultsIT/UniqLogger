@@ -39,16 +39,18 @@ All are `QMutex`, none recursive: a thread that takes one it already holds deadl
 | `UniqLogger::gmuxUniqLoggerInstance` (static) | process | the map of named instances; the default formats of each instance (time stamp format, encasing and spacing characters) | `instance()`, `setTimeStampFormat`, `setEncasingChars`, `setSpacingChar`. `createLogger` reads the defaults without it (open item) |
 | `UniqLogger::muxDeviceCounter` | instance | the writer registry `m_DevicesMap` (writers and use counts), so a writer is not configured, activated, deactivated or purged by two threads at once | `priv_get*Writer` (find or create, `setWriterConfig`, take the reference; released before `priv_startWriter`), `registerWriter` and `unregisterWriter` (from `addWriterToLogger`, `removeWriterFromLogger` and a `Logger` destructor through `writerFinished`; the last detach runs `deactivateWriter` under it), `flushAllWriters`, `purgeUnusedWriters`, `~UniqLogger`. Never on a writer thread |
 | `UniqLogger::muxMonitorVarMap` | instance | the monitored variables `m_VarMonitorMap`, shared with its loggers | `addMonitorVar`, `changeMonitorVarStatus`, `delMonitorVar`; `Logger::monitor` (through its `muxMonitorVar` pointer), held while it dispatches the message |
-| `Logger::muxMessages` | logger | the stream buffers of each calling thread, `m_bufferedStreamMessages` | `operator<<` and `dispatchBufferedMessages`, held while a finished message is dispatched to the writers |
+| `Logger::muxMessages` | logger | the stream buffers of each calling thread, `m_bufferedStreamMessages` | `operator<<` (the check whether a part is used, its conversion for the library's own types, the append) and `dispatchBufferedMessages` (only while it takes the buffer: the console output and the dispatch to the writers run without it). A leaf: nothing else is taken while it is held |
+| console mutex (file-static in `Logger.cpp`) | process | the `std::cout` output of `printToStdOut`: one line at a time across all loggers | `Logger::printAlsoToConsoleIfRequired` (stream path and `log()`), only around the write to `std::cout`. A leaf. `qDebug()` (`printToQDebug`) is called without it, so the Qt message handler runs with no lock of the library held and can log through any logger |
 | `Logger::muxDevices` | logger | the logger's writer list `m_logDeviceList` | `addLogDevice`, `removeLogDevice`, `dispatchMessage` (held while it calls `appendMessage`), `Logger::flush` (held while it calls each writer's `flush()`). `~Logger` reads the list without it (open item) |
 | `LogWriter::mutex` | writer | the message queue `m_logMessageList`; in `FileWriter` also opening, writing and closing `m_LogFile`, and the compression of a rotated file | `appendMessage` (any thread), `compressMessages`, each writer's `writeToDevice`, the idle MARK of a timer tick; `FileWriter::changeOutputFile`, `priv_writeLocked`, `priv_closeFile` |
 | `FileWriter::m_writeMutex` | file writer | the file, the rotation state and the dormant flag `m_isDormant`: one write-and-rotate at a time | `writeToDevice` (timer tick and flushing threads), `setOutputFile`, `stopLogging`, `activateWriter`, `deactivateWriter`; `priv_writeLocked`, `priv_closeFile`, `changeOutputFile` and the rotation functions assume it is held |
 | `ConsoleWriter::m_consoleMux` (static) | process | `std::cerr`: one message (color code, text, reset) at a time across all console writers | `ConsoleWriter::write` |
 
 Lock order, outer first; take them only in this order:
-`muxDeviceCounter`, `muxMonitorVarMap` or `Logger::muxMessages` (never two of these together), then `Logger::muxDevices`,
-then `FileWriter::m_writeMutex`, then `LogWriter::mutex`, then `ConsoleWriter::m_consoleMux`. `gmuxUniqLoggerInstance`
-is never held together with another one. `muxDeviceCounter` and `muxDevices` are not nested today (`addWriterToLogger`
+`muxDeviceCounter` or `muxMonitorVarMap` (never both), then `Logger::muxDevices`, then `FileWriter::m_writeMutex`, then
+`LogWriter::mutex`, then `ConsoleWriter::m_consoleMux`. `gmuxUniqLoggerInstance`, `Logger::muxMessages` and the
+console mutex of `Logger.cpp` are never held together with another one (since 1.4.0 for `muxMessages`, which was held
+while a finished message was dispatched). `muxDeviceCounter` and `muxDevices` are not nested today (`addWriterToLogger`
 releases one before taking the other). The mutexes inside `NRThreadPool` and the file compressor (dependencies) are not
 listed.
 
