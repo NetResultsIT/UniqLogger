@@ -45,6 +45,13 @@ class LogWriter;
 
 /*!
  * \brief The Logger class is the base class that gives user the API for logging
+ *
+ * Streaming (operator<<): the parts are collected per calling thread and the message is written to the writers when
+ * it ends (eom, fls or a change of level). A part streamed while the level of its message is not enabled
+ * (isLevelEnabled()) and the console is off (printToStdOut(), printToQDebug()) is dropped when it is streamed, a later
+ * change of the accepted level or of the console flags does not bring it back. Messages streamed by different threads
+ * of one logger may reach the writers in a different order than the order of their end. The printToStdOut() lines are
+ * printed one at a time (a process wide mutex); qDebug() is called without a lock of the library held.
  */
 class ULOG_LIB_API Logger: public QObject
 {
@@ -65,6 +72,7 @@ class ULOG_LIB_API Logger: public QObject
     void dispatchBufferedMessages();
     void priv_log(int loglevel, const QString& message);
     void priv_appendToStream(const QString &i_text);
+    bool priv_isStreamPartUsed();
     UNQL::LogMessagePriorityType selectCorrectLogLevel(int chosenPriority) const;
     QString prependInstanceTagIfRequired(const QString &message) const;
 
