@@ -118,6 +118,9 @@ Log writers (such as `FileWriter`, `ConsoleWriter`, `RemoteWriter`) are managed 
   100000 (about 100 MB): when the queue is full the oldest messages are dropped, and the file writer writes one
   `WARNING` line about it after its next complete write. `maxMessageNum = 0` means no limit. Before 1.4.0 the default
   was 0, so a writer that could not write (also a network writer whose server is down) kept every message in memory.
+- The limit also applies to a writer that works: its queue is emptied every `writerFlushSecs` seconds, so messages are
+  dropped above about `maxMessageNum / writerFlushSecs` messages per second (20000 with the defaults, 2000 with
+  `writerFlushSecs = 60`). An application that logs faster sets `maxMessageNum` higher, or to 0.
 
 ### Log files removed, renamed or rotated by other tools (Linux, macOS)
 
