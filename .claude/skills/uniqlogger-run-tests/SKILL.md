@@ -59,8 +59,10 @@ Run each program from its own folder in the build tree (the tests write their fi
   `lib/ut/build` is not git-ignored (`*/build/*` matches one level only): build elsewhere or delete it afterwards.
 - Qt 6.8 on Apple Silicon: the test projects do not include `lib/qt_yield_workaround.pri`, so `TestTimeUtilsTicking`
   and the `lib/ut` programs stop with `implicitly declaring library function '__yield'`. Run qmake in the program's
-  own build folder with `"QMAKE_CXXFLAGS+=-include $UNQL_SRC/lib/src/qt_arm_acle_workaround.h"` (variables given
-  on the qmake command line of a `subdirs` project do not reach the subprojects). Seen 2026-12-01 with Qt 6.8.6.
+  build folder with `"QMAKE_CXXFLAGS+=-include $UNQL_SRC/lib/src/qt_arm_acle_workaround.h"`. Seen 2026-12-01 with
+  Qt 6.8.6. Variables given on the qmake command line of `tests/tests.pro` or `lib/ut/unql-ut.pro` do reach the
+  subprojects when the build folder is new (`scripts/coverage.sh` relies on it, checked 2026-12-10 with Qt 6.8.6);
+  in a build folder with existing sub-Makefiles they may not (not verified).
 - `TestFileWriterRotationScenarios` includes `ext/filecompressor/src/NrFileCompressor.h` relative to `lib/src`: in a
   worktree that uses `depspath.pri` instead of `lib/src/ext`, add `"INCLUDEPATH+=<folder that holds ext>"` to its
   qmake call.
@@ -146,3 +148,20 @@ for these runs: everything goes on the qmake command line. Seen working 2026-12-
 - Public enum values are part of the contract: a test may assert the numeric values of
   `LogMessagePriorityType` and the `WriterConfig` enums.
 - New test program: it needs a `.pro` and an entry in `tests/tests.pro` (build file change: ask first).
+
+## 6. Coverage
+Line and branch coverage of `lib/src` by `tests` and `lib/ut`, with clang source-based coverage.
+- `scripts/coverage.sh <build dir> [program names...]` (from the repository root, bash 3.2 compatible) builds the
+  library and the tests with `-fprofile-instr-generate -fcoverage-mapping` (release, the network and database writers
+  on: `COV_DEFINES`), runs every test program from its own folder with a timeout (`TEST_TIMEOUT`, default 600 s) and
+  writes in `<build dir>`: `summary.txt` (one line per program), `logs/`, `report.txt`, `coverage.json`, `html/` and
+  `coverage.txt` (`llvm-cov show` with branch counts). `ext`, moc and qrc files, tests and system headers are
+  excluded. A rerun of some programs replaces only their profiles.
+- `scripts/coverage_sonar.sh <build dir>` runs it under the SonarQube build-wrapper and sends the analysis with
+  `sonar-scanner` (`lib/ci/sonar-project.properties`). It needs `SONAR_TOKEN` and `SONAR_HOST_URL` in the environment
+  and, optionally, `SONAR_BRANCH`. Exit 0: sent and all programs passed; 1: sent, a program failed; 2: nothing sent.
+- Needs clang plus `llvm-profdata` and `llvm-cov` (Xcode's on macOS), `QMAKE` for a Qt 6, no `lib/config.pri`.
+  The library lands in `lib/last_build` of the checkout (hard-coded): use a dedicated checkout or worktree.
+- The nightly job runs `coverage_sonar.sh` on Linux and sends to the SonarQube project `uniqlogger` (main branch).
+- macOS: one architecture (the host's). The script stops when the Mac is not on AC power and keeps it awake with
+  `caffeinate` while it runs (a sleeping Mac breaks the timing tests).
