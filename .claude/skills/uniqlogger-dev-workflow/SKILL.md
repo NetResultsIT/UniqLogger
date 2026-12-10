@@ -61,8 +61,12 @@ from two threads, and which `config.pri` switches the test needs.
 - Never change the value of an existing enumerator and never insert one in the middle (enumerators without a value
   are numbered by position). Add new ones at the end, or with a new explicit value.
 - The version bump comes after the change, in its own commit "version bump to x.y.z" (`git log --grep "version
-  bump"`); releases are tagged with the plain version. `lib/Doxyfile` `PROJECT_NUMBER` and
-  `lib/ci/sonar-project.properties` hold older copies; do not treat them as the source of the version.
+  bump"`); releases are tagged with the plain version. `lib/Doxyfile` `PROJECT_NUMBER` is a copy that follows it
+  in the same commit.
+- A release (as done for 1.4.0, 2026-12-10): master, already at the release version, is merged into the `release`
+  branch (the merged tree must equal master's); the annotated tag (`1.4.0`) goes on that merge commit and the GitHub
+  release is created from the tag; then master goes to PATCH + 1 by a pull request ("version bump to x.y.z+1").
+  Tags, the `release` branch and GitHub releases are `gate.outside`: only with the user's yes.
 - The macOS install name and the Windows DLL name contain the major version: a major bump breaks consumers' link
   step by design.
 - The installed headers must compile in C++14: with Qt 5 the `.pro` does not set C++17, and consumers may use an older
