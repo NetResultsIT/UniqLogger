@@ -181,6 +181,12 @@ The syslog writer (`createRSyslogLogger`, `getRSyslogWriter`) sends RFC 5424 mes
   logger is created and works: a new writer uses facility 1 (user-level messages), an existing writer for the same server
   keeps its facility; the writer sends a warning message.
 
+### Performance
+
+`docs/performance.md` compares the file logging of 1.2.2, 1.3.1 and 1.4.0 under low, medium and high load on macOS
+and Linux. Under high load 1.4.0 logs more messages per second and has far fewer very slow calls, but its typical
+call is slower than in 1.3.1.
+
 Refer to lib/00-Compile file for compilation instructions
 
 In the example folder there is a sample app project that can be compiled to show the library features
