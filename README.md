@@ -1,4 +1,9 @@
 # UniqLogger
+
+[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=NetResultsIT_UniqLogger&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=NetResultsIT_UniqLogger)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=NetResultsIT_UniqLogger&metric=coverage)](https://sonarcloud.io/summary/new_code?id=NetResultsIT_UniqLogger)
+[![Coverage workflow](https://github.com/NetResultsIT/UniqLogger/actions/workflows/coverage.yml/badge.svg)](https://github.com/NetResultsIT/UniqLogger/actions/workflows/coverage.yml)
+
 A Qt-based x-platform logging library with multiple backends and features
 
 The UniQLogger library is a (thread-safe) Qt-based library that allows the logging and monitoring

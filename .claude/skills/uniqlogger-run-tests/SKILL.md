@@ -157,11 +157,12 @@ Line and branch coverage of `lib/src` by `tests` and `lib/ut`, with clang source
   writes in `<build dir>`: `summary.txt` (one line per program), `logs/`, `report.txt`, `coverage.json`, `html/` and
   `coverage.txt` (`llvm-cov show` with branch counts). `ext`, moc and qrc files, tests and system headers are
   excluded. A rerun of some programs replaces only their profiles.
-- `scripts/coverage_sonar.sh <build dir>` runs it under the SonarQube build-wrapper and sends the analysis with
-  `sonar-scanner` (`lib/ci/sonar-project.properties`). It needs `SONAR_TOKEN` and `SONAR_HOST_URL` in the environment
-  and, optionally, `SONAR_BRANCH`. Exit 0: sent and all programs passed; 1: sent, a program failed; 2: nothing sent.
+- `.github/workflows/coverage.yml` runs it on GitHub (Ubuntu 24.04, Qt 6 from Ubuntu) on every push to master and
+  every pull request, with the SonarQube build-wrapper around the library build (`LIB_MAKE_WRAPPER`), then sends the
+  analysis with the coverage to SonarQube Cloud (`lib/ci/sonar-project.properties`; secret `SONAR_TOKEN`, absent for
+  pull requests from forks: the tests run, the analysis is skipped). The job fails when a test program did not pass.
+- `scripts/fetch_deps.py` clones the dependencies of `lib/deps.json` into `lib/src/ext` (used by the workflows).
 - Needs clang plus `llvm-profdata` and `llvm-cov` (Xcode's on macOS), `QMAKE` for a Qt 6, no `lib/config.pri`.
   The library lands in `lib/last_build` of the checkout (hard-coded): use a dedicated checkout or worktree.
-- The nightly job runs `coverage_sonar.sh` on Linux and sends to the SonarQube project `uniqlogger` (main branch).
 - macOS: one architecture (the host's). The script stops when the Mac is not on AC power and keeps it awake with
   `caffeinate` while it runs (a sleeping Mac breaks the timing tests).

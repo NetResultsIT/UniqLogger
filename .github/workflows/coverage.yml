@@ -1,0 +1,84 @@
+# Coverage of lib/src by the tests (scripts/coverage.sh) and its SonarQube Cloud analysis, on every push to master and
+# every pull request. The tests run in every case; the analysis needs the SONAR_TOKEN secret, which GitHub does not give
+# to pull requests from forks: for them the analysis step is skipped.
+name: Coverage
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    types: [ opened, synchronize, reopened ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: Tests, coverage and SonarQube Cloud
+    runs-on: ubuntu-24.04
+    env:
+      BUILD_DIR: ${{ github.workspace }}/coverage_build
+      BUILD_WRAPPER_OUT_DIR: ${{ github.workspace }}/coverage_build/sonar_outputs
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # SonarQube Cloud uses the history to find the new code
+
+      - name: Install Qt 6, clang and llvm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qt6-base-dev qt6-base-dev-tools libqt6sql6-sqlite clang llvm
+
+      - name: Fetch the dependencies
+        run: python3 scripts/fetch_deps.py
+
+      - name: Install the build wrapper
+        id: build-wrapper
+        uses: SonarSource/sonarqube-scan-action/install-build-wrapper@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+
+      - name: Build and run the tests with coverage
+        env:
+          QMAKE: /usr/lib/qt6/bin/qmake
+          LIB_MAKE_WRAPPER: ${{ steps.build-wrapper.outputs.build-wrapper-binary }} --out-dir ${{ env.BUILD_WRAPPER_OUT_DIR }}
+        run: |
+          scripts/coverage.sh "$BUILD_DIR"
+          echo "PROJECT_VERSION=$(sed -n 's/^VERSION *= *//p' lib/uniqlogger.pro | head -1 | tr -d ' \r')" >> "$GITHUB_ENV"
+
+      - name: SonarQube Cloud analysis
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          projectBaseDir: lib
+          args: >
+            -Dproject.settings=${{ github.workspace }}/lib/ci/sonar-project.properties
+            -Dsonar.projectVersion=${{ env.PROJECT_VERSION }}
+            -Dsonar.cfamily.compile-commands=${{ env.BUILD_WRAPPER_OUT_DIR }}/compile_commands.json
+            -Dsonar.cfamily.llvm-cov.reportPath=${{ env.BUILD_DIR }}/coverage.txt
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            coverage_build/summary.txt
+            coverage_build/report.txt
+            coverage_build/logs
+            coverage_build/html
+            coverage_build/*.log
+          if-no-files-found: ignore
+
+      - name: Check the test results
+        run: |
+          cat "$BUILD_DIR/summary.txt"
+          grep '^TOTAL' "$BUILD_DIR/report.txt" || true
+          # a program passed when it exited with 0; coverage.sh writes "<name> rc=<code> ..." or "<name> NOT BUILT"
+          if grep -v -E '^[^ ]+ rc=0( |$)' "$BUILD_DIR/summary.txt"; then
+            echo "::error::some test programs did not pass (their coverage was sent anyway)"
+            exit 1
+          fi

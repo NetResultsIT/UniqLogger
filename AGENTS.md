@@ -48,8 +48,8 @@ The core rules below refer to these facts.
 - Naming rules: skill `qt-naming`, integers relaxed; check: none.
 - Tests: `lib/ut` and `tests` (skill `uniqlogger-run-tests`); `scripts/test_flog2dblog.py` for the log conversion
   script (`python3 scripts/test_flog2dblog.py`); coverage: of `lib/src` by both groups, clang source-based,
-  `scripts/coverage.sh` (skill `uniqlogger-run-tests`, section 6), sent every night that master changed to the
-  SonarQube project `uniqlogger` by a Linux CI job (`scripts/coverage_sonar.sh`).
+  `scripts/coverage.sh` (skill `uniqlogger-run-tests`, section 6), run on every push to master and every pull request
+  by the GitHub workflow `coverage.yml` and sent to SonarQube Cloud (project `NetResultsIT_UniqLogger`).
 - Documents updated with the code: the Doxygen comments, `README.md`, and `PROJECT_NUMBER` in `lib/Doxyfile` when the
   version changes.
 
