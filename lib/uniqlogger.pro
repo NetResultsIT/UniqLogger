@@ -2,7 +2,7 @@
 #  UniqLogger Configuration  #
 ##############################
 
-VERSION = 1.4.0
+VERSION = 1.4.1
 
 
 #Uncomment to enable library debugging statements
