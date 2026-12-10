@@ -159,8 +159,10 @@ Line and branch coverage of `lib/src` by `tests` and `lib/ut`, with clang source
   excluded. A rerun of some programs replaces only their profiles.
 - `.github/workflows/coverage.yml` runs it on GitHub (Ubuntu 24.04, Qt 6 from Ubuntu) on every push to master and
   every pull request, with the SonarQube build-wrapper around the library build (`LIB_MAKE_WRAPPER`), then sends the
-  analysis with the coverage to SonarQube Cloud (`lib/ci/sonar-project.properties`; secret `SONAR_TOKEN`, absent for
-  pull requests from forks: the tests run, the analysis is skipped). The job fails when a test program did not pass.
+  analysis with the coverage to SonarQube Cloud (`lib/ci/sonar-project.properties`). No stored secret: secretless
+  analysis exchanges the job's GitHub OIDC token for a short-lived project token (`sonarqube-auth-action`, organization
+  setting "Enable secretless analysis for GitHub Actions"); pull requests from forks get no OIDC token, so for them
+  the tests run and the analysis is skipped. The job fails when a test program did not pass.
 - `scripts/fetch_deps.py` clones the dependencies of `lib/deps.json` into `lib/src/ext` (used by the workflows).
 - Needs clang plus `llvm-profdata` and `llvm-cov` (Xcode's on macOS), `QMAKE` for a Qt 6, no `lib/config.pri`.
   The library lands in `lib/last_build` of the checkout (hard-coded): use a dedicated checkout or worktree.

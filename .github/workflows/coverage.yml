@@ -1,6 +1,8 @@
 # Coverage of lib/src by the tests (scripts/coverage.sh) and its SonarQube Cloud analysis, on every push to master and
-# every pull request. The tests run in every case; the analysis needs the SONAR_TOKEN secret, which GitHub does not give
-# to pull requests from forks: for them the analysis step is skipped.
+# every pull request. The tests run in every case. The analysis uses secretless authentication: the GitHub OIDC token
+# is exchanged for a short-lived token of the SonarQube Cloud project bound to this repository (organization setting
+# "Enable secretless analysis for GitHub Actions"). Pull requests from forks get no OIDC token: for them the analysis
+# steps are skipped.
 name: Coverage
 
 on:
@@ -20,10 +22,14 @@ jobs:
   coverage:
     name: Tests, coverage and SonarQube Cloud
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # the OIDC token exchanged for the SonarQube Cloud token
     env:
       BUILD_DIR: ${{ github.workspace }}/coverage_build
       BUILD_WRAPPER_OUT_DIR: ${{ github.workspace }}/coverage_build/sonar_outputs
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      # pushes and pull requests from branches of this repository; not pull requests from forks
+      SONAR_ANALYSIS: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,8 +55,13 @@ jobs:
           scripts/coverage.sh "$BUILD_DIR"
           echo "PROJECT_VERSION=$(sed -n 's/^VERSION *= *//p' lib/uniqlogger.pro | head -1 | tr -d ' \r')" >> "$GITHUB_ENV"
 
+      - name: SonarQube Cloud authentication
+        if: env.SONAR_ANALYSIS == 'true'
+        # exports SONAR_TOKEN (masked, valid 30 minutes) for the next steps
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+
       - name: SonarQube Cloud analysis
-        if: env.SONAR_TOKEN != ''
+        if: env.SONAR_ANALYSIS == 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           projectBaseDir: lib
