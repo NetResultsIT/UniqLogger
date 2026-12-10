@@ -15,6 +15,7 @@ public:
 private slots:
     void test_case1();
     void test_case2();
+    void test_maxMessageNumDefault();
 };
 
 TestWriterConfig::TestWriterConfig()
@@ -54,6 +55,17 @@ void TestWriterConfig::test_case2()
     *l << UNQL::LOG_INFO << "Log1" << UNQL::FLS;
     *l2 << UNQL::LOG_INFO << "Log2" << UNQL::FLS;
     *l3 << UNQL::LOG_INFO << "Log3" << UNQL::FLS;
+}
+
+void TestWriterConfig::test_maxMessageNumDefault()
+{
+    //since 1.4.0 a writer holds at most 100000 unwritten messages by default (about 100 MB); 0 still means no limit
+    WriterConfig wc;
+    QCOMPARE(wc.maxMessageNum, 100000);
+    QVERIFY(wc.toString().contains("Max queued messages: 100000"));
+    wc.maxMessageNum = 0;
+    QVERIFY(wc.toString().contains("Max queued messages: unlimited"));
+    QVERIFY(wc != WriterConfig());
 }
 
 QTEST_MAIN(TestWriterConfig)

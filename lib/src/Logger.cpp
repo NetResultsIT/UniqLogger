@@ -11,7 +11,58 @@
 #include <QDateTime>
 #include <QMutexLocker>
 
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
 #include <iostream>
+
+namespace {
+/*!
+ * \brief the mutex that serializes the std::cout output of all loggers, so that their lines are not mixed
+ * It is a leaf: nothing else is taken while it is held, and it is held only around the write to std::cout. qDebug() is
+ * called without it: the Qt message handler (code of the application, installed with qInstallMessageHandler) can log
+ * through any logger, also one that prints to the console, and Qt hands each qDebug() message to it whole.
+ * A function-local static, so its construction is thread safe.
+ */
+QMutex &consoleMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+/*!
+ * \brief the priority of the message being streamed by the calling thread
+ * \param i_buffers the stream buffers of a logger, its mutex must be held
+ * \return the priority of the buffer of the calling thread; LOG_INFO (the default of BufferOfStrings) when it has none
+ */
+UNQL::LogMessagePriorityType streamPriorityOfCurrentThread(const QMap<QThread*, BufferOfStrings> &i_buffers)
+{
+    const QMap<QThread*, BufferOfStrings>::const_iterator it = i_buffers.constFind(QThread::currentThread());
+    return it == i_buffers.constEnd() ? UNQL::LOG_INFO : it.value().priority();
+}
+
+/*!
+ * \brief tells if a part streamed at the given priority is needed: it reaches the writers or the console
+ * The same rule is applied when the part is streamed and when the message is dispatched.
+ */
+bool isStreamPartUsed(const Logger &i_logger, UNQL::LogMessagePriorityType i_priority)
+{
+    return i_logger.isLevelEnabled(i_priority) || i_logger.printToStdOut() || i_logger.printToQDebug();
+}
+}
+
+
+// For the stream operators whose conversion is the library's own (numbers, characters, C strings): checks that the
+// part is used, converts it and appends it in one critical section of muxMessages (one lock per part; measured faster
+// than checking and appending under two locks). Not for QVariant: its conversion can run code of the application
+// (QMetaType converters), which must not run under the mutex. It returns from the calling operator.
+#define UNQL_APPEND_IF_USED(EXPR) \
+    do { \
+        QMutexLocker lockOfParts(&muxMessages); \
+        if (!isStreamPartUsed(*this, streamPriorityOfCurrentThread(m_bufferedStreamMessages))) \
+            return *this; \
+        m_bufferedStreamMessages[QThread::currentThread()].append(EXPR); \
+    } while (0)
 
 /*!
   */
@@ -31,6 +82,11 @@ Logger::Logger()
     m_printThreadID = false;
 }
 
+/*!
+  \brief the destructor
+  \note a Logger must not be used by another thread while it is being deleted: the destructor reads the list of its
+        writers without holding the lock that protects it
+  */
 Logger::~Logger()
 {
     ULDBG << Q_FUNC_INFO << "Deleting logger " << m_moduleName;
@@ -49,8 +105,12 @@ Logger::~Logger()
 int
 Logger::getVerbosityLevel() const
 {
-    if (m_bufferedStreamMessages.contains(QThread::currentThread())) {
-        return static_cast<int>(m_bufferedStreamMessages[QThread::currentThread()].priority());
+    {
+        // the streaming threads insert and remove their buffers in this map
+        QMutexLocker lockOfParts(&muxMessages);
+        const QMap<QThread*, BufferOfStrings>::const_iterator it = m_bufferedStreamMessages.constFind(QThread::currentThread());
+        if (it != m_bufferedStreamMessages.constEnd())
+            return static_cast<int>(it.value().priority());
     }
     return m_logVerbosityDefaultLevel;
 }
@@ -84,6 +144,26 @@ Logger::setVerbosityAcceptedLevel(const int &v)
 int
 Logger::getVerbosityDefaultLevel() const
 { return m_logVerbosityDefaultLevel; }
+
+
+/*!
+  \brief tells if a message of the given level passes the level filter of this logger and is sent to its writers
+  \param level the level of the message
+  \return true if a message of this level is sent to the writers of this logger: LOG_FORCED always, LOG_OFF never,
+  any other level when it is not above the accepted level
+  Use it to skip building expensive arguments of a message that would be dropped. log(), log() at the default level
+  and operator<< all follow it. Console printing (printToStdOut(), printToQDebug()) is not filtered by level.
+  \note The stream operators use it: a part streamed with operator<< while the level of its message is not enabled
+  and both console outputs are off is dropped at that moment, without being formatted. Raising the accepted level
+  afterwards (or switching the console on) does not bring it back; only the parts streamed later are kept.
+  \version 1.4.0
+  */
+bool
+Logger::isLevelEnabled(int level) const
+{
+    return level == UNQL::LOG_FORCED || (level != UNQL::LOG_OFF && level <= m_logVerbosityAcceptedLevel);
+}
+
 
 
 /*!
@@ -138,7 +218,7 @@ Logger::setSpacingString(const QString &spStr)
 void
 Logger::setModuleName(const QString &s)
 {
-    log(UNQL::LOG_INFO, "Changing logger name from %s to %s", m_moduleName.toLatin1().constData(), s.toLatin1().constData());
+    log(UNQL::LOG_INFO, "Changing logger name from %s to %s", m_moduleName.toUtf8().constData(), s.toUtf8().constData());
     m_moduleName = s;
 }
 
@@ -296,6 +376,9 @@ Logger::priv_log(int i_priority, const QString &i_msg)
 UNQL::LogMessagePriorityType
 Logger::selectCorrectLogLevel(int chosenPriority) const
 {
+    if (chosenPriority == UNQL::LOG_FORCED || chosenPriority == UNQL::LOG_MONITOR)
+        return static_cast<UNQL::LogMessagePriorityType>(chosenPriority);
+
     UNQL::LogMessagePriorityType loglevel = UNQL::LOG_OFF;
 
     if (chosenPriority >= UNQL::LOG_DBG_ALL)
@@ -329,6 +412,8 @@ Logger::selectCorrectLogLevel(int chosenPriority) const
  * \note the printing will \em not take log priority into account so \em every message will be printed to std::cout
  * The purpose of this function is to cleanup code during debugging and allow programmers see all the messages that might go into log files
  * directly on console
+ * \note the lines of all loggers are printed one at a time (a process wide mutex is held while a line is written)
+ * When it is on, the parts streamed with operator<< are kept whatever the level of their message, so that the message can be printed
  */
 void Logger::printToStdOut(bool enable)
 { m_printToStdOut = enable; }
@@ -340,6 +425,10 @@ void Logger::printToStdOut(bool enable)
  * \note the printing will \em not take log priority into account so \em every message will be printed with qDebug()
  * The purpose of this function is to cleanup code during debugging and allow programmers see all the messages that might go into log files
  * directly on console
+ * \note qDebug() is called without any lock of the library held: a Qt message handler (qInstallMessageHandler) can log
+ * through any logger, also one that prints to the console (a handler that logs through a logger with printToQDebug on
+ * calls itself again)
+ * When it is on, the parts streamed with operator<< are kept whatever the level of their message, so that the message can be printed
  */
 void Logger::printToQDebug(bool enable)
 { m_printToQDebug = enable; }
@@ -374,12 +463,60 @@ Logger::prependInstanceTagIfRequired(const QString &message) const
  */
 void Logger::printAlsoToConsoleIfRequired(const QString &mess)
 {
-    QString m = prependInstanceTagIfRequired(priv_addThreadPointer(mess));
+    if (!m_printToQDebug && !m_printToStdOut)
+        return;
 
+    // the text is built outside the mutex
+    const QString m = prependInstanceTagIfRequired(priv_addThreadPointer(mess));
+    const std::string out = m_printToStdOut ? m.toStdString() : std::string();
+
+    // without a lock: the Qt message handler may log through another logger that prints to the console
     if (m_printToQDebug)
         qDebug() << m;
-    if (m_printToStdOut)
-        std::cout << m.toStdString() << std::endl;
+    if (m_printToStdOut) {
+        QMutexLocker lock(&consoleMutex()); // one line at a time; a leaf, no code of the application runs under it
+        std::cout << out << std::endl;
+    }
+}
+
+/*!
+ * \brief formatLogText formats printf-style arguments into a buffer of UNQL_ERRMSG_SIZE bytes
+ * \param i_format the printf format
+ * \param i_args the arguments
+ * \return the text; when it filled the buffer, an incomplete UTF-8 sequence at its end is dropped
+ */
+static QString
+formatLogText(const char *i_format, va_list i_args)
+{
+    char buffer[UNQL_ERRMSG_SIZE];
+
+#if defined(_MSC_VER) && _MSC_VER < 1400
+    _vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, i_format, i_args);
+#else
+    vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, i_format, i_args);
+#endif
+    buffer[UNQL_ERRMSG_SIZE-1] = '\0';
+
+    size_t len = strlen(buffer);
+    if (len == UNQL_ERRMSG_SIZE-2) {
+        // the text was probably cut: do not leave half of a UTF-8 character at its end
+        size_t pos = len;
+        int continuation = 0;
+        while (pos > 0 && continuation < 3 && (static_cast<unsigned char>(buffer[pos-1]) & 0xC0) == 0x80) {
+            --pos;
+            ++continuation;
+        }
+        if (pos > 0) {
+            const unsigned char lead = static_cast<unsigned char>(buffer[pos-1]);
+            if (lead >= 0xC0) {
+                const int seqLen = (lead >= 0xF0) ? 4 : (lead >= 0xE0) ? 3 : 2;
+                if (seqLen > continuation + 1)
+                    len = pos - 1;
+            }
+        }
+    }
+
+    return QString::fromUtf8(buffer, static_cast<int>(len));
 }
 
 /*!
@@ -387,27 +524,28 @@ void Logger::printAlsoToConsoleIfRequired(const QString &mess)
   \param priority is the priority level (and string) that will be logged along with the message
   \param mess is the C string containing the message to be logged
   This function uses variadic argument so that the message can be in the printf() formatting
+  \note the message is written when isLevelEnabled(priority) is true, the same rule as operator<<. Since 1.4.0 a message
+  with priority LOG_OFF is not written; before it was written with the level name UNKNOWN.
   */
 void
 Logger::log(int priority, const char* mess, ...)
 {
-    char buffer[UNQL_ERRMSG_SIZE];
+    const bool written = isLevelEnabled(priority);
+    if (!written && !m_printToStdOut && !m_printToQDebug) {
+        // neither the writers nor the console want the message: do not format it
+        ULDBG << "Won't log message " << mess << "because it's priority ("
+              << priority << ") was not high enough for this logger (" << m_logVerbosityAcceptedLevel << ")";
+        return;
+    }
 
     va_list args;
     va_start(args, mess);
-
-#if defined(_MSC_VER) && _MSC_VER < 1400
-    _vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, mess, args);
-#else
-    vsnprintf(buffer, UNQL_ERRMSG_SIZE-1, mess, args);
-#endif
+    const QString msg = formatLogText(mess, args);
     va_end(args);
-    buffer[UNQL_ERRMSG_SIZE-1] = '\0';
-    QString msg = buffer;
 
     printAlsoToConsoleIfRequired(msg);
 
-    if (priority <= m_logVerbosityAcceptedLevel || priority == UNQL::LOG_FORCED)
+    if (written)
     {
         priv_log(priority, msg);
     }
@@ -428,22 +566,23 @@ Logger::log(int priority, const char* mess, ...)
 void
 Logger::log(const char* mess, ...)
 {
-    char buffer2[UNQL_ERRMSG_SIZE];
+    const bool written = isLevelEnabled(m_logVerbosityDefaultLevel);
+    if (!written && !m_printToStdOut && !m_printToQDebug) {
+        // neither the writers nor the console want the message: do not format it
+        ULDBG << "Won't log message " << mess << "because it's priority ("
+              << m_logVerbosityDefaultLevel << ") was not high enough for this logger (" << m_logVerbosityAcceptedLevel << ")";
+        return;
+    }
+
     va_list args;
 
     va_start(args,mess);
-#if defined(_MSC_VER) && _MSC_VER < 1400
-    _vsnprintf(buffer2, UNQL_ERRMSG_SIZE-1, mess, args);
-#else
-    vsnprintf(buffer2, UNQL_ERRMSG_SIZE-1, mess, args);
-#endif
+    const QString msg = formatLogText(mess, args);
     va_end(args);
-    buffer2[UNQL_ERRMSG_SIZE-1] = '\0';
 
-    QString msg = buffer2;
     printAlsoToConsoleIfRequired(msg);
 
-    if (m_logVerbosityDefaultLevel <= m_logVerbosityAcceptedLevel || m_logVerbosityDefaultLevel == UNQL::LOG_FORCED)
+    if (written)
     {
         priv_log(m_logVerbosityDefaultLevel, msg);
     }
@@ -458,23 +597,24 @@ Logger::log(const char* mess, ...)
 void
 Logger::dispatchBufferedMessages()
 {
-    QString s;
     BufferOfStrings bos;
 
+    // only the buffer of the calling thread is taken under the mutex: joining, printing to the console and
+    // dispatching to the writers do not hold it, so other threads can stream meanwhile
     muxMessages.lock();
     bos = m_bufferedStreamMessages.take(QThread::currentThread());
+    muxMessages.unlock();
     //qDebug() << "buffer of thread" << QThread::currentThread() << "has " << bos.count() << "messages" << bos.list();
-    if (bos.count() > 0) {
-        s = bos.list().join(m_spacingString);
-        printAlsoToConsoleIfRequired(s);
-        if ( bos.priority() != UNQL::LOG_OFF
-             && bos.priority() <= m_logVerbosityAcceptedLevel
-        ) {
 
-            this->priv_log(bos.priority(), s);
+    if (bos.count() > 0) {
+        const QString s = bos.list().join(m_spacingString);
+        printAlsoToConsoleIfRequired(s);
+        const int p = bos.priority();
+        if ( isLevelEnabled(p) ) {
+
+            this->priv_log(p, s);
         }
     }
-    muxMessages.unlock();
 }
 
 
@@ -482,17 +622,15 @@ Logger&
 Logger::operator<< ( const UNQL::LogMessagePriorityType& lmt )
 {
     muxMessages.lock();
-        BufferOfStrings bos = m_bufferedStreamMessages[QThread::currentThread()];
+        const UNQL::LogMessagePriorityType currentPriority = m_bufferedStreamMessages.value(QThread::currentThread()).priority();
     muxMessages.unlock(); // <-- We need to unlock since dispatchBufferedMessages() will try to acquire the mutex
 
-    if(lmt != bos.priority()) {
+    if(lmt != currentPriority) {
         dispatchBufferedMessages();
     }
 
-    bos.setPriority(lmt);
-
     muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()] = bos;
+        m_bufferedStreamMessages[QThread::currentThread()].setPriority(lmt);
     muxMessages.unlock();
 
     return *this;
@@ -518,12 +656,41 @@ Logger::operator<< ( const UNQL::LogStreamManipType& lsm )
 }
 
 
+/*!
+ * \brief Logger::priv_appendToStream appends a text to the stream buffer of the calling thread
+ * \param i_text the text to append
+ */
+void
+Logger::priv_appendToStream(const QString &i_text)
+{
+    QMutexLocker lock(&muxMessages);
+    if (!isStreamPartUsed(*this, streamPriorityOfCurrentThread(m_bufferedStreamMessages)))
+        return;
+    m_bufferedStreamMessages[QThread::currentThread()].append(i_text);
+}
+
+
+/*!
+ * \brief Logger::priv_isStreamPartUsed tells if a part streamed now by the calling thread is needed
+ * \return true if the message being streamed by the calling thread reaches the writers or the console. The QVariant
+ * operator asks first and converts outside the mutex, so a part that is dropped is never converted (the other
+ * operators check and convert under the mutex, see UNQL_APPEND_IF_USED).
+ */
+bool
+Logger::priv_isStreamPartUsed()
+{
+    QMutexLocker lock(&muxMessages);
+    return isStreamPartUsed(*this, streamPriorityOfCurrentThread(m_bufferedStreamMessages));
+}
+
+
 Logger&
 Logger::operator<< ( const QVariant& v )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(v.toString());
-    muxMessages.unlock();
+    // asks first and converts outside the mutex: the conversion can run code of the application
+    if (!priv_isStreamPartUsed())
+        return *this;
+    priv_appendToStream(v.toString());
     return *this;
 }
 
@@ -531,11 +698,12 @@ Logger::operator<< ( const QVariant& v )
 Logger&
 Logger::operator<< ( const QStringList& sl )
 {
-    muxMessages.lock();
-    foreach (QString s,sl) {
-        m_bufferedStreamMessages[QThread::currentThread()].append(s);
+    QMutexLocker lock(&muxMessages);
+    if (!isStreamPartUsed(*this, streamPriorityOfCurrentThread(m_bufferedStreamMessages)))
+        return *this;
+    for (const QString &str : sl) {
+        m_bufferedStreamMessages[QThread::currentThread()].append(str);
     }
-    muxMessages.unlock();
     return *this;
 }
 
@@ -565,89 +733,185 @@ Logger::operator<< ( double d )
 Logger&
 Logger::operator<< ( unsigned long d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( signed long d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( unsigned int d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( signed int d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< (quint64 d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( qint64 d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d));
     return *this;
 }
 
+/*!
+ * \brief appends a double to the stream buffer of the calling thread
+ * \param d the value, written with 15 significant digits (since 1.4.0; before it was 6)
+ */
 Logger&
 Logger::operator<< ( double d )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString::number(d));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString::number(d, 'g', 15));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( bool b )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(b ? "true" : "false");
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString(b ? "true" : "false"));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( const char* s )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QString(s));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString(s));
     return *this;
 }
 
 Logger&
 Logger::operator<< ( char c )
 {
-    muxMessages.lock();
-        m_bufferedStreamMessages[QThread::currentThread()].append(QChar(c));
-    muxMessages.unlock();
+    UNQL_APPEND_IF_USED(QString(QChar(c)));
     return *this;
 }
+
+/*!
+ * \brief appends a string to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const QString &s )
+{
+    priv_appendToStream(s);
+    return *this;
+}
+
+/*!
+ * \brief appends a string view to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QStringView s )
+{
+    UNQL_APPEND_IF_USED(s.toString());
+    return *this;
+}
+
+/*!
+ * \brief appends a Latin-1 string to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QLatin1String s )
+{
+    UNQL_APPEND_IF_USED(QString(s));
+    return *this;
+}
+
+/*!
+ * \brief appends a character to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( QChar c )
+{
+    UNQL_APPEND_IF_USED(QString(c));
+    return *this;
+}
+
+/*!
+ * \brief appends a UTF-16 character to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( char16_t c )
+{
+    UNQL_APPEND_IF_USED(QString(QChar(c)));
+    return *this;
+}
+
+/*!
+ * \brief appends a null terminated UTF-16 text to the stream buffer of the calling thread (a null pointer appends an empty string)
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const char16_t *s )
+{
+    UNQL_APPEND_IF_USED(s ? QStringView(s).toString() : QString());
+    return *this;
+}
+
+/*!
+ * \brief appends UTF-8 text to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const QByteArray &ba )
+{
+    UNQL_APPEND_IF_USED(QString::fromUtf8(ba));
+    return *this;
+}
+
+/*!
+ * \brief appends the address of a pointer, as 0x and hexadecimal digits, to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( const void *p )
+{
+    UNQL_APPEND_IF_USED("0x" + QString::number(reinterpret_cast<quintptr>(p), 16));
+    return *this;
+}
+
+/*!
+ * \brief appends the address 0x0 of a null pointer to the stream buffer of the calling thread
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( std::nullptr_t )
+{
+    UNQL_APPEND_IF_USED(QStringLiteral("0x0"));
+    return *this;
+}
+
+/*!
+ * \brief appends a float to the stream buffer of the calling thread, with 6 significant digits
+ * \version 1.4.0
+ */
+Logger&
+Logger::operator<< ( float f )
+{
+    UNQL_APPEND_IF_USED(QString::number(f, 'g', 6));
+    return *this;
+}
+
+#undef UNQL_APPEND_IF_USED

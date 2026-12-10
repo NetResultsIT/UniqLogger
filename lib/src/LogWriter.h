@@ -22,16 +22,20 @@ class LogWriter: public QObject
 
     QString m_lastMessage;
 
+    friend class UniqLogger;
+    /*! \brief Returns a copy of the configuration taken while holding the writer's mutex. */
+    WriterConfig lockedConfigCopy() const;
+
 protected:
     QTimer *m_pLogTimer;
     QList<LogMessage> m_logMessageList;
     WriterConfig m_Config;
     bool m_logIsPaused;
-    QMutex mutex;
+    mutable QMutex mutex;
 
     void compressMessages();
 
-protected slots:
+protected Q_SLOTS:
     virtual void writeToDevice()=0;
     void priv_writeToDevice();
     void priv_startLogTimer(); // <-- BEWARE this method is called with invokeMethod do NOT change its name
@@ -58,6 +62,9 @@ public:
     virtual void run();
     void pauseLogging(bool);
     virtual void flush();
+    /*! \brief Sets a new configuration. It is applied on the writer's thread and the call waits until it is applied, so it
+        can wait for a write or rotation running at that moment on that thread; called on the writer's own thread, or when
+        that thread is not running, it assigns directly. */
     virtual void setWriterConfig( const WriterConfig &wconf);
 };
 

@@ -39,10 +39,14 @@ DbWriter::~DbWriter()
 /*!
   \brief sets the maximum size (in Megabytes) allowed for a single log file
   \param filesize the max allowed file size
+  \note thread safe: it can be called from any thread
   */
 void
 DbWriter::setLogfileMaxSize(int filesize)
-{   m_maxFileSizeMB = filesize;   }
+{
+    QMutexLocker ml(&mutex);
+    m_maxFileSizeMB = filesize;
+}
  
 
 /*!
@@ -83,6 +87,7 @@ DbWriter::writeToDevice()
     ULDBG << "Writing to db";
 
     mutex.lock();
+    const int maxFileSizeMB = m_maxFileSizeMB;
     int nummsg = m_logMessageList.count();
     for (int i=0; i<nummsg; i++) {
         LogMessage mess = m_logMessageList.takeFirst();
@@ -100,7 +105,7 @@ DbWriter::writeToDevice()
     //check if we need to change file
     //QString curfile = calculateCurrentFileName();
     QFileInfo fi(m_logfileBaseName);
-    if (m_maxFileSizeMB>0 && (fi.size()/1000000)>m_maxFileSizeMB)
+    if (maxFileSizeMB>0 && (fi.size()/1000000)>maxFileSizeMB)
     {
         //FIXME - implement rotation
     }

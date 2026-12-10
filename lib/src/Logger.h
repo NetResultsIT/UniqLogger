@@ -14,6 +14,16 @@
 #include <QMutex>
 #include <QMap>
 #include <QVariant>
+#include <QStringView>
+#include <QByteArray>
+#include <cstddef>
+#include <string>
+
+// std::string_view needs C++17 in the consumer; the library with Qt 5 may be built with an older standard
+#if __cplusplus >= 201703L || (defined(_MSVC_LANG) && _MSVC_LANG >= 201703L)
+#include <string_view>
+#define UNQL_HAS_STRING_VIEW
+#endif
 
 #include "LogMessage.h"
 #include "bufferofstrings.h"
@@ -35,6 +45,13 @@ class LogWriter;
 
 /*!
  * \brief The Logger class is the base class that gives user the API for logging
+ *
+ * Streaming (operator<<): the parts are collected per calling thread and the message is written to the writers when
+ * it ends (eom, fls or a change of level). A part streamed while the level of its message is not enabled
+ * (isLevelEnabled()) and the console is off (printToStdOut(), printToQDebug()) is dropped when it is streamed, a later
+ * change of the accepted level or of the console flags does not bring it back. Messages streamed by different threads
+ * of one logger may reach the writers in a different order than the order of their end. The printToStdOut() lines are
+ * printed one at a time (a process wide mutex); qDebug() is called without a lock of the library held.
  */
 class ULOG_LIB_API Logger: public QObject
 {
@@ -49,11 +66,14 @@ class ULOG_LIB_API Logger: public QObject
     mutable QList<LogWriter*> m_logDeviceList;
     QMap<QString, bool>* m_varMonitorMap;
     QMutex *muxMonitorVar;
-    QMutex muxMessages, muxDevices;
+    mutable QMutex muxMessages;
+    QMutex muxDevices;
 
     void dispatchMessage(const LogMessage &);
     void dispatchBufferedMessages();
     void priv_log(int loglevel, const QString& message);
+    void priv_appendToStream(const QString &i_text);
+    bool priv_isStreamPartUsed();
     UNQL::LogMessagePriorityType selectCorrectLogLevel(int chosenPriority) const;
     QString prependInstanceTagIfRequired(const QString &message) const;
 
@@ -66,7 +86,7 @@ class ULOG_LIB_API Logger: public QObject
 
     void printAlsoToConsoleIfRequired(const QString &message);
     
-signals:
+Q_SIGNALS:
     void writersToDelete(const QList<LogWriter*>);
 
 protected:
@@ -93,6 +113,7 @@ public:
     int getVerbosityLevel() const;
     int getVerbosityAcceptedLevel() const;
     int getVerbosityDefaultLevel() const;
+    bool isLevelEnabled(int level) const;
     QString getModuleName() const       { return m_moduleName;      }
     QString getTStampFmtString() const  { return m_timeStampFormat; }
     QString getSpacingString() const    { return m_spacingString;   }
@@ -121,11 +142,21 @@ public:
     Logger& operator<< ( bool                           );
     Logger& operator<< ( const char *                   );
     Logger& operator<< ( char                           );
+    Logger& operator<< ( const QString &                );
+    Logger& operator<< ( QStringView                    );
+    Logger& operator<< ( QLatin1String                  );
+    Logger& operator<< ( QChar                          );
+    Logger& operator<< ( char16_t                       );
+    Logger& operator<< ( const char16_t *               );
+    Logger& operator<< ( const QByteArray &             );
+    Logger& operator<< ( const void *                   );
+    Logger& operator<< ( std::nullptr_t                 );
+    Logger& operator<< ( float                          );
 
     //Template functions for containers
     template <typename T>
     Logger& operator<<(const QList<T> &x)  {
-        foreach(T v, x) {
+        for (const T &v : x) {
             *this << v;
         }
         return *this;
@@ -134,7 +165,7 @@ public:
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     template <typename T>
        Logger& operator<<(const QVector<T> &x)  {
-           foreach(T v, x) {
+           for (const T &v : x) {
                *this << v;
            }
            return *this;
@@ -143,7 +174,7 @@ public:
 
     template <typename T>
     Logger& operator<<(const QSet<T> &x)  {
-        foreach(T v, x) {
+        for (const T &v : x) {
             *this << v;
         }
         return *this;
@@ -152,8 +183,8 @@ public:
     template <typename K, typename V>
     Logger& operator<<(const QMap<K, V> &m)  {
         *this << "[";
-        foreach(K mk, m.keys()) {
-            *this << "(" << mk << "->" << m[mk] << ")";
+        for (auto it = m.cbegin(); it != m.cend(); ++it) {
+            *this << "(" << it.key() << "->" << it.value() << ")";
         }
         return *this << "]";
     }
@@ -161,8 +192,8 @@ public:
     template <typename K, typename V>
     Logger& operator<<(const QHash<K, V> &m)  {
         *this << "[";
-        foreach(K mk, m.keys()) {
-            *this << "(" << mk << "->" << m[mk] << ")";
+        for (auto it = m.cbegin(); it != m.cend(); ++it) {
+            *this << "(" << it.key() << "->" << it.value() << ")";
         }
         return *this << "]";
     }
@@ -180,5 +211,26 @@ public:
 private:
     QString priv_addThreadPointer(const QString &i_msg);
 };
+
+/*!
+ * \brief appends UTF-8 text from a std::string to the stream of a logger
+ * Inline and not a member: nothing is exported for it, so it works whatever C++ standard the library was built with.
+ * \version 1.4.0
+ */
+inline Logger& operator<<(Logger &logger, const std::string &text)
+{
+    return logger << QByteArray::fromStdString(text);
+}
+
+#ifdef UNQL_HAS_STRING_VIEW
+/*!
+ * \brief appends UTF-8 text from a std::string_view to the stream of a logger (consumers built with C++17 or later)
+ * \version 1.4.0
+ */
+inline Logger& operator<<(Logger &logger, std::string_view text)
+{
+    return logger << QByteArray(text.data(), static_cast<int>(text.size()));
+}
+#endif
 
 #endif

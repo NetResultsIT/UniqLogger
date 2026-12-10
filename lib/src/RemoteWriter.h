@@ -24,16 +24,30 @@ protected:
     QUdpSocket *m_pUdpSocket;
     QSslSocket *m_pSslSocket;
     QTimer *m_pReconnectionTimer;
-    QString m_serverAddress;
+    QTimer *m_pConnectTimeoutTimer;
+    QString m_serverAddress;    // the IP address used to connect (resolved from the host name given)
+    QString m_serverHostName;   // the host name as given: the TLS certificate is checked against it
     quint16 m_serverPort;
+
+    /*! Connection state, accessed only on the writer's thread (the writer's destructor included) */
+    enum ConnectionState { Idle, Connecting, Connected };
+    ConnectionState m_connState;
+    QAbstractSocket *m_pAttemptSocket; // the socket the current attempt (or connection) was started on
+    bool m_finalFlushDone;
 
 protected:
     virtual QString getMessage();
+    virtual QByteArray frameMessage(const QString &msg) const;
 
-protected slots:
+    void failConnectionAttempt();
+    void finalFlush();
+
+protected Q_SLOTS:
     void writeToDevice();
     void onConnectionToServer();
     void onDisconnectionFromServer();
+    void onSocketError();
+    void onConnectTimeout();
 
     int connectToServer(); // <-- BEWARE, this is also called via invokeMethod, do NOT change its name
 

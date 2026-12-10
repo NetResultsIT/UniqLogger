@@ -38,7 +38,9 @@ enum LogMessagePriorityType
     LOG_DBG_ALL     = 100000,
     LOG_TRACE       = 100000,
     LOG_OFF         = -1,
+    /*! level of the messages written by \c Logger::monitor() */
     LOG_MONITOR     = -10,
+    /*! written whatever the accepted verbosity level of the logger, through \c log() and \c << */
     LOG_FORCED      = -100
 };
 

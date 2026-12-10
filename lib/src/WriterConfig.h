@@ -8,7 +8,8 @@
 namespace UNQL {
 
 enum FileRotationNamingPolicyType {
-    StrictRotation,     /*!< New logs are inserted in file with lower numbers and all old logs are moved / renamed to files with a higher number (similar to logrotate) */
+    StrictRotation,     /*!< New logs are inserted in file with lower numbers and all old logs are moved / renamed to files with a higher number (similar to logrotate).
+                             Compressed files are renamed, not rewritten: the file inside a zip archive keeps the name it had when it was compressed (log-2.txt.zip contains log-1.txt) */
     HigherNumbersNewer  /*!< New logs are inserted in files with a higher number, no renaming / moving of files */
 };
 
@@ -45,7 +46,7 @@ public:
     bool operator !=(const WriterConfig &rhs) const;
 
     //Common
-    int maxMessageNum;      /*!< Maximum number of still unwritten messages that the writer will hold before discarding, 0 means infinite */
+    int maxMessageNum;      /*!< Maximum number of still unwritten messages that the writer will hold before discarding the oldest ones, 0 means infinite. Default 100000 (about 100 MB of messages of 100 characters); before 1.4.0 the default was 0. The queue is emptied every writerFlushSecs, so even a writer that works drops messages above about maxMessageNum / writerFlushSecs messages per second (20000 with the defaults): set it higher, or 0, for a faster log */
     int writerFlushSecs;    /*!< The number of seconds between a write operation from the LogWriter */
     bool writeIdleMark;     /*!< Whether the LogWriter should add a MARK string to show it's alive in case nothing is being logged */
     bool compressMessages;  /*!< If true, compress all identical and consecutive messages on a single line */
